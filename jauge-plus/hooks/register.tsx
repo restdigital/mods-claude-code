@@ -33,6 +33,8 @@ const dernierEchange = atom({ plugin: 'jauge-plus', key: 'dernierEchange' } as c
 // Le relais en cours appartient à CETTE conversation ($.state), jamais partagé avec une
 // autre : deux projets qui passent le relais en même temps ne se mélangent pas.
 const relaisAtom = atom({ plugin: 'jauge-plus', key: 'relais' } as const, null, { shape: 'relais-2' })
+// Dossier du dernier STATE.md écrit par CETTE conversation (Write/Edit) : c'est son projet.
+const stateProjet = atom({ plugin: 'jauge-plus', key: 'stateProjet' } as const, null)
 
 // auto : true → relais lancé seul au seuil ; false → simple rappel, tu cliques quand tu veux.
 // masque : la bande disparaît, mais la mesure et le relais continuent.
@@ -103,22 +105,28 @@ const svgBandeau = (m: Mesure, seuil: number, auto: boolean, W: number, now: num
     (m.pct5h !== null ? largeurTexte(`5 h ${virgule(m.pct5h)} %`, 12) + (avecReset ? largeurTexte(resetTxt, 12) : 0) : 0) +
     (m.pct7j !== null ? 14 + largeurTexte(`7 j ${virgule(m.pct7j)} %`, 12) : 0)
   const avecReset = resetTxt !== '' && W - longueur(true) > lx + lw + 12
+  // Fenêtre étroite : la pastille du relais cède la place (le repère reste), puis 5 h / 7 j.
+  const avecDroite = finGauche + 12 <= W - longueur(false)
+  const avecPastille = lx + lw + 12 <= W - (avecDroite ? longueur(false) : 0)
   let droite = ''
-  if (m.pct5h !== null) {
+  if (avecDroite && m.pct5h !== null) {
     droite += `<tspan class="d">5 h</tspan><tspan class="t" dx="4">${virgule(m.pct5h)} %</tspan>`
     if (avecReset) droite += `<tspan class="d" dx="4">${esc(resetTxt.trim())}</tspan>`
   }
-  if (m.pct7j !== null) droite += `<tspan class="d" dx="14">7 j</tspan><tspan class="t" dx="4">${virgule(m.pct7j)} %</tspan>`
+  if (avecDroite && m.pct7j !== null) droite += `<tspan class="d" dx="14">7 j</tspan><tspan class="t" dx="4">${virgule(m.pct7j)} %</tspan>`
 
   const yBarre = 24
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${yBarre + 7}" viewBox="0 0 ${W} ${yBarre + 7}">${STYLE}` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${yBarre + 9}" viewBox="0 0 ${W} ${yBarre + 9}">${STYLE}` +
     `<text x="0" y="15">${gauche}</text>` +
     (droite ? `<text x="${W}" y="15" font-size="12" text-anchor="end">${droite}</text>` : '') +
-    `<rect x="${lx.toFixed(1)}" y="4" width="${lw}" height="14" rx="7" fill="${coul}" fill-opacity=".12" stroke="${coul}" stroke-opacity=".35"/>` +
-    `<text x="${(lx + lw / 2).toFixed(1)}" y="14.3" font-size="10" font-weight="600" text-anchor="middle" fill="${coul}">${libelle}</text>` +
+    (avecPastille
+      ? `<rect x="${lx.toFixed(1)}" y="4" width="${lw}" height="14" rx="7" fill="${coul}" fill-opacity=".12" stroke="${coul}" stroke-opacity=".35"/>` +
+        `<text x="${(lx + lw / 2).toFixed(1)}" y="14.3" font-size="10" font-weight="600" text-anchor="middle" fill="${coul}">${libelle}</text>`
+      : '') +
     barreLisse(0, yBarre, W, 6, pct, coul) +
-    `<rect x="${(xRel - 0.75).toFixed(1)}" y="${yBarre - 3}" width="1.5" height="12" rx=".75" fill="${coul}"/>` +
+    // Repère du relais : fin et court, clair cerné de sombre, visible sur vert, ambre et rouge.
+    `<rect x="${(xRel - 1).toFixed(1)}" y="${yBarre - 2}" width="2" height="10" rx="1" fill="#fff" stroke="#000" stroke-opacity=".6" stroke-width=".75"/>` +
     `</svg>`
   )
 }
@@ -180,14 +188,35 @@ const RELAIS_SPONTANE = /(^|\n)[\s*_>#-]*Relais prêt(?![\p{L}])/u
 const FRAICHEUR = 30 * 60_000
 const APRES_RELAIS = 5 * 60_000
 
+// Session ouverte à la racine d'un dossier qui contient plusieurs projets (workspace de projets) : la passation
+// vit dans le STATE.md du projet, pas dans celui de la racine. On prend, dans l'ordre : le STATE.md
+// cité dans la réponse, puis le dernier STATE.md écrit par cette conversation, sinon la racine.
+// Toujours sous la racine de la session et existant.
+const CITE = /[A-Za-z]:[\\/][^\s"'`<>|*?]*?STATE\.md|(?:[\w.\-À-ÿ]+[\\/])+STATE\.md/g
+const norme = (p: string) => p.replace(/\\/g, '/')
+const dossierDe = (p: string) => norme(p).replace(/\/[^/]*$/, '')
+
+async function projetDuRelais($: EngineInterface, racine: string, reponse = ''): Promise<string> {
+  const base = norme(racine).toLowerCase()
+  const ecrit = await read($, stateProjet)
+  const candidats = [...(reponse.match(CITE) ?? []).reverse(), ...(ecrit ? [`${ecrit}/STATE.md`] : [])]
+  for (const c of candidats) {
+    const chemin = norme(/^[A-Za-z]:/.test(c) ? c : `${racine}/${c}`)
+    if (/(^|\/)\.\.(\/|$)/.test(chemin)) continue // jamais de remontée « .. » hors de la racine
+    if (chemin.toLowerCase().startsWith(`${base}/`) && (await $.fs.exists(chemin))) return dossierDe(chemin)
+  }
+  return racine
+}
+
 // Claude a déjà écrit la passation et fini par « Relais prêt » sans que le mod l'ait demandée :
 // même contrôle à froid, puis chat vidé et reprise, sans que l'utilisateur reclique.
 async function relaisSpontane($: EngineInterface, reponse: string, tours: number) {
   if (verrou || (await read($, phase)) !== 'repos') return
   const maintenant = await $.clock.now()
   if (maintenant - dernierRelais < APRES_RELAIS) return
-  const racine = await $.session.root()
-  if (/scratch-workspaces/i.test(racine)) return
+  const session = await $.session.root()
+  if (/scratch-workspaces/i.test(session)) return
+  const racine = await projetDuRelais($, session, reponse)
   const chemin = `${racine}/STATE.md`
   if (!(await $.fs.exists(chemin))) return
   // STATE.md doit avoir été réécrit récemment : sinon ce n'est pas une passation.
@@ -222,11 +251,12 @@ async function lancerRelais($: EngineInterface): Promise<string> {
   verrou = true
   try {
     if ((await read($, phase)) !== 'repos') return 'Un relais est déjà en cours.'
-    const racine = await $.session.root()
+    const session = await $.session.root()
     // Une session sans dossier vit dans un dossier temporaire supprimé avec elle : la passation y serait perdue.
-    if (/scratch-workspaces/i.test(racine)) {
+    if (/scratch-workspaces/i.test(session)) {
       return refus('Relais impossible : cette session n’a pas de dossier projet. Ouvre-la dans Bureau\\Projets\\… d’abord.')
     }
+    const racine = await projetDuRelais($, session)
     // Seul un vrai dossier projet a déjà un STATE.md (pas Projets lui-même, ni un sous-dossier).
     if (!(await $.fs.exists(`${racine}/STATE.md`))) {
       return refus('Relais impossible : pas de STATE.md dans ce dossier. Ouvre la session à la racine du projet (là où est son STATE.md).')
@@ -312,13 +342,30 @@ async function controlerAFroid($: EngineInterface, racine: string, state: string
 // peut reprendre sans question, et que rien n'a bougé pendant ce contrôle.
 // toursAuDepart : réponses commencées au moment où celle du relais s'est terminée.
 async function finirRelais($: EngineInterface, reponse: string, toursAuDepart: number) {
-  const relais = await read($, relaisAtom)
+  let relais = await read($, relaisAtom)
   if (!relais) {
     await update($, phase, () => 'repos' as Phase)
     return
   }
+  // 0.13.5 : session ouverte à la racine, passation écrite dans le STATE.md d'un sous-projet
+  // (cas du QG : le relais lancé à la main visait la racine et s'annulait « non réécrit »).
+  // Si STATE.md de la racine du relais n'a pas bougé, on suit le STATE.md cité ou écrit par la conversation.
+  const stateFrais = async (dossier: string) => {
+    const f = `${dossier}/STATE.md`
+    return (await $.fs.exists(f)) && (await $.fs.stat(f)).mtimeMs >= relais!.debut - 2000
+  }
+  if (!(await stateFrais(relais.racine))) {
+    const autre = await projetDuRelais($, await $.session.root(), reponse)
+    if (autre !== relais.racine && (await stateFrais(autre))) {
+      relais = { ...relais, racine: autre, decisionsAvant: await lireTexte($, `${autre}/DECISIONS.md`) }
+      await update($, relaisAtom, () => relais)
+    }
+  }
   // Ce relais appartient à un autre dossier : on n'y touche pas.
-  if (relais.racine !== (await $.session.root())) return annuler($, 'le dossier de la session a changé')
+  // (0.12 : la passation peut être dans un sous-projet de la racine de la session.)
+  const sessionRacine = norme(await $.session.root()).toLowerCase()
+  const relaisRacine = norme(relais.racine).toLowerCase()
+  if (relaisRacine !== sessionRacine && !relaisRacine.startsWith(`${sessionRacine}/`)) return annuler($, 'le dossier de la session a changé')
   // Relais lancé en pleine tâche : les réponses de la tâche finissent d'abord. Seule une
   // réponse qui finit par « Relais prêt » est jugée (trois autres au plus).
   if (!reponse.includes(FIN_RELAIS)) {
@@ -402,7 +449,7 @@ async function finirRelais($: EngineInterface, reponse: string, toursAuDepart: n
   await update($, phase, () => 'repos' as Phase).catch(() => undefined)
   await update($, relaisAtom, () => null).catch(() => undefined)
   try {
-    await $.prompt.submit({ text: texteReprise(relais.racine) })
+    await $.prompt.submit({ text: texteReprise(relais.racine, relais.archive) })
   } catch {
     $.ui.toast('Chat vidé, passation prête. Écris : « Lis STATE.md et DECISIONS.md, puis reprends ».', { timeoutMs: 15000 })
   }
@@ -416,7 +463,8 @@ async function mesurer($: EngineInterface, u: Usage) {
   const m: Mesure = {
     ctxTokens: u.context.tokens ?? null,
     ctxWindow: u.context.window,
-    ctxPct: u.context.percent ?? null,
+    // Calculé depuis les jetons : le champ percent restait 1 point sous l'affichage de l'app.
+    ctxPct: u.context.tokens != null && u.context.window ? (u.context.tokens / u.context.window) * 100 : (u.context.percent ?? null),
     pct5h: cinq?.percentUsed ?? null,
     reset5h: cinq?.resetsAt ?? null,
     pct7j: sept?.percentUsed ?? null,
@@ -432,11 +480,11 @@ export const register: Register = on => {
     await $.command.register({ name: 'jauge', description: 'Jauge+ : seuil du relais et relais manuel (/jauge aide)' })
     await mesurer($, await $.session.usage())
     // Rafraîchit « dernier échange il y a … » chaque seconde, et relit le contexte toutes
-    // les 15 s : l'app n'envoie sa mesure qu'en fin de réponse, la jauge restait figée
+    // les 5 s : l'app n'envoie sa mesure qu'en fin de réponse, la jauge restait figée
     // pendant une longue réponse. Le relais, lui, reste déclenché par la mesure de l'app.
     let ticks = 0
     $.clock.every(1000, () => {
-      if (++ticks % 15 === 0) void $.session.usage().then(u => mesurer($, u)).catch(() => undefined)
+      if (++ticks % 5 === 0) void $.session.usage().then(u => mesurer($, u)).catch(() => undefined)
       $.ui.invalidate('ui.render')
     })
     return next(e)
@@ -480,7 +528,13 @@ export const register: Register = on => {
   // « dernier échange » suit, au lieu d'attendre la fin de la réponse.
   on('tool.call', async ($, e, next) => {
     const res = await next(e)
-    if (!e.agentId) await update($, dernierEchange, () => Date.now())
+    if (!e.agentId) {
+      await update($, dernierEchange, () => Date.now())
+      const fichier = (e.input as { file_path?: unknown } | undefined)?.file_path
+      if ((e.tool === 'Write' || e.tool === 'Edit') && typeof fichier === 'string' && /(^|[\\/])STATE\.md$/i.test(fichier)) {
+        await update($, stateProjet, () => dossierDe(fichier))
+      }
+    }
     return res
   }).catch(($, e, next) => next(e))
 
@@ -551,7 +605,9 @@ export const register: Register = on => {
     const m = await read($, mesure)
     const now = Date.now()
     const enCours = (await read($, phase)) !== 'repos'
-    const W = Math.max(360, Math.min(1100, Math.round(e.props.bodyColumns * 7.4)))
+    const px = Math.round(e.props.bodyColumns * 7.4)
+    // Jamais plus large que la bande : sinon l'image déborde sur la conversation.
+    const W = Math.min(1100, px)
 
     // Le cache de la conversation tient 1 h dans l'app : ambre à 50 min, rouge passé 1 h
     // (le prochain message relit alors tout au prix fort).
@@ -588,22 +644,27 @@ export const register: Register = on => {
     }
 
     const petit = (texte: string) => <Text size="footnote">{texte}</Text>
+    const relais = (
+      <Button key="relais" variant="secondary" onPress={() => (enCours ? undefined : void lancerRelais($))}>
+        {petit(enCours ? 'Relais…' : 'Passer le relais')}
+      </Button>
+    )
     return (
       <Box flexDirection="column">
         {autres ?? null}
         <Box flexDirection="column" marginTop={autres ? 1 : 0}>
           {haut}
           <Box flexDirection="row" alignItems="center" columnGap={1} marginTop={1}>
-            {age !== null ? (
-              <Text size="footnote" color={coulAge} dimColor={coulAge === undefined}>
-                dernier échange il y a {duree(age)}
-                {noteCache}
-              </Text>
-            ) : null}
-            <Box flexGrow={1} />
-            <Button key="relais" variant="secondary" onPress={() => (enCours ? undefined : void lancerRelais($))}>
-              {petit(enCours ? 'Relais…' : 'Passer le relais')}
-            </Button>
+            {/* Fenêtre étroite : le texte se coupe, les boutons gardent leur place. */}
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              {age !== null ? (
+                <Text size="footnote" wrap="truncate-end" color={coulAge} dimColor={coulAge === undefined}>
+                  dernier échange il y a {duree(age)}
+                  {noteCache}
+                </Text>
+              ) : null}
+            </Box>
+            {relais}
             <Button key="plume" dimColor onPress={() => undefined}>
               {petit('Améliorer le prompt')}
             </Button>

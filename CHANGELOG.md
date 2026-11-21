@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.6 : 2026-11-21
+- Jauge+ `0.13.5` : le relais retrouve la passation dans le `STATE.md` cité par Claude, sinon dans le dernier `STATE.md` qu'il a écrit, sinon à la racine ; il reste sous la racine de la session et refuse les chemins qui en sortent (`..`). Un relais lancé à la main à la racine d'un dossier qui contient plusieurs projets suit donc la passation écrite dans le sous-projet.
+- Jauge+ `0.13.x` : repère du relais sur la jauge (60 % par défaut), pourcentage de contexte calculé depuis les jetons et la fenêtre et relu toutes les 5 s (avant : 15 s).
+- Jauge+ `0.13.4` : si `messages-utilisateur.md` existe dans le dossier de la passation (`.passations/<date>/`), la reprise le lit en premier (les messages tapés pendant le relais). La reprise demande aussi de renvoyer les captures et images envoyées juste avant le relais.
+- Fil `0.12.1`, Cap `0.9.0` et Plume `0.5.0` : inchangés. Les versions de Fil plus récentes dépendent encore de l'organisation du projet d'origine et ne sont pas publiées ici.
+
 ## 1.0.5 : 2026-11-10
 - Jauge+ `0.10.1` : la jauge se rafraîchit toutes les 15 s pendant une longue réponse, et « dernier échange » suit chaque appel d'outil.
 - Fil `0.12.1` : une barre par routine planifiée (Planificateur de tâches Windows), lue dans ses journaux via `~/.claude/fil-routines.json`, sans rien y écrire.

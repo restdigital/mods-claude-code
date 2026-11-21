@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, Plugin } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { defautsMecaniques, lireControle } from './passation'
+import { defautsMecaniques, lireControle, texteReprise } from './passation'
 
 // Un projet en mémoire : chaque fichier garde son texte et l'heure de sa dernière écriture.
 const PROJET = 'C:/Users/moi/Desktop/Projets/01-business'
@@ -445,4 +445,117 @@ test('juste après un relais, un nouveau « Relais prêt » ne vide pas le chat 
   await $.turn.complete(finDeTour('Relais prêt'))
   await w.horloge.advance(1500)
   expect(w.commandes.filter(c => c === 'clear')).toHaveLength(1)
+})
+
+// Fenêtre étroite : 95 colonnes ≈ 700 px, 54 colonnes ≈ 400 px (7,4 px par colonne).
+test('fenêtre étroite : la jauge reste complète (barre, relais, Améliorer le prompt) et ne dépasse jamais la bande', async ($, on) => {
+  monde(on, PROJET)
+  await demarrer($)
+  const dessin = async (bodyColumns: number) => {
+    const ui = await $.ui.mount({
+      plugin: 'jauge-plus',
+      component: 'AbovePrompt',
+      surface: 'desktop',
+      props: { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns, scroll: { offset: 0, bodyRows: 20 }, view: {} },
+    } as never)
+    const arbre = JSON.stringify(await ui.drawn())
+    await ui.unmount()
+    return arbre
+  }
+  const large = await dessin(95)
+  const largeurs = [...large.matchAll(/"width":(\d+)/g)].map(m => Number(m[1]))
+  expect(largeurs.length).toBeGreaterThan(0)
+  for (const l of largeurs) expect(l).toBeLessThanOrEqual(Math.round(95 * 7.4))
+
+  // 0.13 : 500 px (68 colonnes) et 400 px (54) : la jauge complète, plus la ligne unique de la 0.11.
+  for (const cols of [68, 54]) {
+    const etroit = await dessin(cols)
+    expect(etroit).toContain('"type":"Svg"')
+    expect(etroit).toContain('Contexte 60')
+    expect(etroit).toContain('Passer le relais')
+    expect(etroit).toContain('Améliorer le prompt')
+    for (const m of etroit.matchAll(/"width":(\d+)/g)) expect(Number(m[1])).toBeLessThanOrEqual(Math.round(cols * 7.4))
+  }
+})
+
+test('0.13.2 : le repère du relais est clair, cerné, fin (2 px), court (10 px), dépasse la barre et tient dans le dessin', async ($, on) => {
+  monde(on, PROJET)
+  await demarrer($)
+  const ui = await $.ui.mount({
+    plugin: 'jauge-plus',
+    component: 'AbovePrompt',
+    surface: 'desktop',
+    props: { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 95, scroll: { offset: 0, bodyRows: 20 }, view: {} },
+  } as never)
+  const arbre = JSON.stringify(await ui.drawn())
+  await ui.unmount()
+  const rep = /<rect x=\\"[\d.]+\\" y=\\"(\d+)\\" width=\\"2\\" height=\\"(\d+)\\" rx=\\"1\\" fill=\\"#fff\\" stroke=\\"#000\\"/.exec(arbre)
+  expect(rep).not.toBeNull()
+  // Barre : y 24, 6 px ; le repère dépasse au-dessus et au-dessous, sans sortir du SVG.
+  // Hauteur du SVG qui contient le repère : le dernier viewBox ouvert avant lui.
+  const haut = [...arbre.slice(0, rep!.index).matchAll(/viewBox=\\"0 0 \d+ (\d+)\\"/g)].at(-1)?.[1]
+  expect(Number(rep![1])).toBeLessThan(24)
+  expect(Number(rep![2])).toBeLessThanOrEqual(12)
+  expect(Number(rep![1]) + Number(rep![2])).toBeGreaterThan(30)
+  expect(Number(rep![1]) + Number(rep![2])).toBeLessThanOrEqual(Number(haut))
+})
+
+// 0.12 : session ouverte à la racine d'un workspace, passation écrite dans le STATE.md d'un sous-projet.
+test('session à la racine, STATE.md du sous-projet cité dans la réponse : relais sans clic, dans le sous-projet', async ($, on) => {
+  const w = monde(on, PROJET)
+  const sous = `${PROJET}/01-projets/09-montage/chaines/niche-test`
+  w.fichiers.set(`${sous}/DECISIONS.md`, { texte: '2026-11-15 — Maya1 — voix', mtime: 0 })
+  await demarrer($)
+  await w.horloge.advance(31 * 60_000)
+  w.fichiers.set(`${sous}/STATE.md`, { texte: STATE_AIOS, mtime: w.horloge.now() })
+  await $.turn.complete(finDeTour('Passation dans 01-projets/09-montage/chaines/niche-test/STATE.md.\n\nRelais prêt'))
+  await w.horloge.advance(1500)
+  expect(w.commandes).toContain('clear')
+  expect(w.archives('STATE-avant.md').every(k => k.startsWith(`${sous}/.passations/`))).toBe(true)
+})
+
+test('chemin cité hors de la racine de la session : ignoré, rien ne se passe', async ($, on) => {
+  const w = monde(on, PROJET)
+  await demarrer($)
+  await w.horloge.advance(31 * 60_000)
+  w.fichiers.set('C:/Autre/STATE.md', { texte: STATE_AIOS, mtime: w.horloge.now() })
+  await $.turn.complete(finDeTour('Voir C:/Autre/STATE.md\nRelais prêt'))
+  await w.horloge.advance(1500)
+  expect(w.commandes).not.toContain('clear')
+})
+
+test('chemin cité avec « .. » qui sort de la racine : ignoré', async ($, on) => {
+  const w = monde(on, PROJET)
+  await demarrer($)
+  await w.horloge.advance(31 * 60_000)
+  w.fichiers.set(`${PROJET}/../../Autre/STATE.md`, { texte: STATE_AIOS, mtime: w.horloge.now() })
+  await $.turn.complete(finDeTour('Voir ../../Autre/STATE.md\nRelais prêt'))
+  await w.horloge.advance(1500)
+  expect(w.commandes).not.toContain('clear')
+})
+
+test('0.13.4 : la reprise fait lire les messages gardés dans l’archive du relais', () => {
+  const t = texteReprise('C:/P', 'C:/P/.passations/2026-11-20_19h40m00')
+  expect(t).toContain('C:/P/.passations/2026-11-20_19h40m00/messages-utilisateur.md')
+  expect(texteReprise('C:/P')).not.toContain('messages-utilisateur')
+})
+
+// 0.13.5 : relais lancé à la main à la racine, passation écrite dans un sous-projet (cas réel du QG, 20/11).
+test('0.13.5 : relais manuel à la racine, STATE.md du sous-projet écrit par Claude : suivi, chat vidé', async ($, on) => {
+  const w = monde(on, PROJET)
+  const sous = `${PROJET}/05-outils/qg`
+  w.fichiers.set(`${sous}/DECISIONS.md`, { texte: '2026-11-15 — x — y', mtime: 0 })
+  await demarrer($)
+  await w.horloge.advance(60_000)
+  await $.command.run(RELAIS)
+  await w.horloge.advance(3000)
+  w.fichiers.set(`${sous}/STATE.md`, { texte: STATE_COMPLET, mtime: w.horloge.now() })
+  await $.turn.complete(finDeTour(`Passation écrite dans ${sous}/STATE.md\nRelais prêt`))
+  await w.horloge.advance(1500)
+  expect(w.commandes).toContain('clear')
+  expect(w.envoyes.at(-1)).toContain(`${sous}/STATE.md`)
+})
+
+test('0.13.5 : la demande de relais et la reprise portent les nouvelles consignes', () => {
+  expect(texteReprise('C:/P')).toContain('captures et images')
 })

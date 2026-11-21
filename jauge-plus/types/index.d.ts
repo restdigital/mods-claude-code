@@ -30,6 +30,7 @@ declare module 'claude-code' {
       phase: Phase
       dernierEchange: number | null
       relais: Shaped<Relais | null>
+      stateProjet: string | null
     }
   }
 }
