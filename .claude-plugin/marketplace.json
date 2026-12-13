@@ -1,6 +1,6 @@
 {
   "name": "mods-perso",
-  "owner": { "name": "Horizon Chapter" },
+  "owner": { "name": "rest." },
   "metadata": {
     "description": "Quatre mods personnels pour Claude Code : jauge et relais, suites cliquables, barres de progression, réécriture de prompt."
   },

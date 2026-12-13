@@ -55,7 +55,7 @@ Rien d'autre à installer : pas de Node, pas de clé, pas de compte en plus.
 2. Ajoute le dépôt comme source de mods :
 
 ```
-/plugin marketplace add horizonchapter/mods-claude-code
+/plugin marketplace add restdot/mods-claude-code
 ```
 
 3. Installe les mods que tu veux. Ils sont indépendants : tu peux n'en prendre qu'un.
