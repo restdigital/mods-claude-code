@@ -7,7 +7,7 @@ import * as SONS from './sons'
 // Fil : une barre par tâche en cours (liste de tâches de Claude) et une par lot de
 // sous-agents, visibles dans toutes les conversations (un fichier par conversation dans
 // ~/.claude/fil-sessions), la plus récente en haut, son à la fin, croix
-// pour fermer. Ne lit pas les prompts. Aucun réseau.
+// pour fermer. Des prompts, ne lit que la 1re ligne, pour reconnaître l'agent ; rien n'est gardé. Aucun réseau.
 
 const taches = atom({ plugin: 'fil', key: 'taches' } as const, {}, { shape: 'taches-2' })
 const moi = atom({ plugin: 'fil', key: 'moi' } as const, '')
@@ -16,7 +16,11 @@ type Etape = { texte: string; statut: 'pending' | 'in_progress' | 'completed' }
 
 // Ce qui est fini reste visible 12 h, ou jusqu'au × ou à /fil vider.
 const GARDE_FINI = 12 * 3_600_000
+// Une alerte ou une ligne « interrompu » quitte la bande 10 s après, sans clic (l’utilisateur, 22/11).
+const GARDE_ALERTE = 10_000
 const OUBLI = 2 * 3_600_000
+// Une tâche, un agent ou un sous-agent fini quitte la bande 5 s après sa fin, sans clic sur × (l’utilisateur, 22/11).
+const RETRAIT_FINI = 5_000
 const VIOLET = '#8b7cf6'
 const VERT = '#3fb950'
 
@@ -50,9 +54,30 @@ let dossier: string | undefined
 let nom = ''
 let mien: Tache | null = null
 let mienId = ''
-const lus = new Map<string, { mtime: number; valeur: unknown }>()
+// Change à chaque clic : le bouton natif du bureau est recréé, donc il perd le cadre que le clic lui laisse.
+let clics = 0
+const lus = new Map<string, { mtime: number; lu?: number; valeur: unknown }>()
 
 type Fermes = Record<string, number>
+
+// Nom de la conversation : son titre (« 00 · CEO », ou le --name d'un réveil), sinon le dossier.
+// Seule la ligne customTitle du transcript est retenue, rien d'autre n'est gardé.
+// shortcut: 3 essais (démarrage + 2 fins de réponse), transcript lu en entier ; un renommage plus tard est pris au redémarrage.
+let transcript = ''
+let titreA = 0
+async function lireTitre($: EngineInterface) {
+  if (!transcript || titreA >= 3) return
+  titreA++
+  try {
+    const t = [...(await $.fs.read(transcript)).matchAll(/"customTitle":("(?:[^"\\]|\\.)*")/g)].at(-1)?.[1]
+    if (t) {
+      nom = JSON.parse(t) as string
+      titreA = 3
+    }
+  } catch {
+    // pas encore de transcript : on garde le dossier
+  }
+}
 
 async function lireJson($: EngineInterface, chemin: string): Promise<unknown> {
   try {
@@ -73,7 +98,7 @@ async function lireSiChange($: EngineInterface, nomFichier: string, mtime: numbe
 
 // Routines planifiées (Planificateur de tâches Windows) : Fil lit leurs journaux, sans
 // rien y écrire ni rien changer à la routine. Liste dans ~/.claude/fil-routines.json :
-// [{ "nom": "Ma routine", "dossier": "<dossier des log-nuit-*.txt>" }]
+// [{ "nom": "VOWD Nuit", "dossier": "<dossier des log-nuit-*.txt>" }]
 // Une routine écrit « MM/JJ/AAAA HH:MM:SS début … » puis « … fin, code N ».
 type Routine = { nom: string; dossier: string }
 // La sortie de Claude y est en UTF-16 (caractères nuls) : on les retire, et on tolère
@@ -138,6 +163,198 @@ async function lireRoutines($: EngineInterface, now: number, t: Taches) {
   }
 }
 
+// Réveils cachés du watcher AIOS (claude -p, un <date>_<heure>-<agent>.jsonl par réveil
+// dans runs/) et alertes (alertes.log : date | boîte | en-tête | statut | objet).
+// shortcut: dossier fixe ~/Desktop/AIOS/05-outils/routines, à mettre en réglage si l'AIOS bouge.
+let routinesAios = ''
+const FICHIER_REVEIL = /^(\d{4})-(\d\d)-(\d\d)_(\d\d)(\d\d)(\d\d)-(.+)\.jsonl$/
+// Sans ligne "result" ni écriture depuis 20 min : réveil ou conversation tué, ligne « interrompu ».
+// shortcut: une commande muette de plus de 20 min passe aussi grise, puis revient au prochain outil.
+const SILENCE = 20 * 60_000
+let reveils: Taches = {}
+let reveilsA = 0
+// id de session d'un réveil -> nom de l'agent (fichier runs/), pour remplacer « AIOS » sur sa barre.
+const agentDeSession: Record<string, string> = {}
+// Session -> clé de sa ligne runs/ : quand la conversation a son propre fichier Fil, une seule ligne.
+const reveilDe: Record<string, string> = {}
+// Agent -> titre de sa conversation épinglée (05-outils/routines/sessions-epinglees.json).
+let epingles: Record<string, string> = {}
+// Session épinglée -> son agent : les conversations ouvertes à la main s'appellent « AIOS » dans leur fichier.
+let agentEpingle: Record<string, string> = {}
+const sansResume = (agent: string) => agent.replace(/-resume$/, '')
+// Numéro de catégorie -> agent (« 10 » -> dev-diffusion), lu dans les titres épinglés.
+let agentDuNumero: Record<string, string> = {}
+// « 00 CEO - reveil 00:46 », « Tu es 10 Dev Diffusion de l'AIOS », « Tu es le CEO » -> l'agent.
+const agentDuTexte = (s?: string) =>
+  !s ? undefined : /^Tu es le CEO\b/.test(s) ? 'ceo' : agentDuNumero[(/^Tu es (\d\d)\b/.exec(s) ?? /^(\d\d) .* - reveil \d\d:\d\d$/.exec(s))?.[1] ?? '']
+
+// Conversations de l'app de bureau (%LOCALAPPDATA%/Claude-Data/<app>/claude-code-sessions/<compte>/<org>/local_*.json) :
+// id CLI -> local_…. claude://code/continue?session=local_… ouvre la conversation
+// (gestionnaire d'URL de l'app, essayé le 14/11 : lastFocusedAt de la conversation a bougé).
+let bureau = ''
+let bureauA = 0
+let localDeCli: Record<string, string> = {}
+const LOCAL = /^local_[A-Za-z0-9-]{1,64}$/
+type Bureau = { sessionId?: string; cliSessionId?: string; previousCliSessionIds?: string[]; title?: string; isArchived?: boolean; lastActivityAt?: number }
+async function lireBureau($: EngineInterface, now: number) {
+  if (!bureau || now - bureauA < 300_000) return
+  bureauA = now
+  const cli: Record<string, string> = {}
+  const dossiers = async (d: string) => (await $.fs.list(d).catch(() => [])).filter(f => f.kind !== 'file').map(f => `${d}/${f.name}`)
+  for (const app of await dossiers(bureau))
+    for (const compte of await dossiers(`${app}/claude-code-sessions`))
+      for (const org of await dossiers(compte))
+        for (const f of await $.fs.list(org).catch(() => [])) {
+          if (f.kind !== 'file' || !f.name.endsWith('.json') || !LOCAL.test(f.name.slice(0, -5))) continue
+          // Relu seulement s'il a changé : chaque fichier fait ~800 Ko (remoteMcpServersConfig).
+          const chemin = `${org}/${f.name}`
+          let c = lus.get(chemin)
+          if (!c || c.mtime !== f.mtimeMs) lus.set(chemin, (c = { mtime: f.mtimeMs, valeur: await lireJson($, chemin) }))
+          const d = c.valeur as Bureau | undefined
+          if (!d || d.isArchived || !d.sessionId || !LOCAL.test(d.sessionId)) continue
+          // Un relais ou un /clear change l'id CLI, jamais l'id local : on garde les anciens.
+          for (const c of [d.cliSessionId, ...(d.previousCliSessionIds ?? [])]) if (c) cli[c] = d.sessionId
+        }
+  localDeCli = cli
+}
+
+// l’utilisateur lit les agents en MAJUSCULES : « INTENDANT · ménage /loop », « QG › HOCS … ».
+const NOM_MAX = 50
+// Nom affiché imposé par sessions-epinglees.json (champ « nom ») : « MONTEUR GUESS THE ARTIFACT » et non « MONTEUR-GUESS-THE-ARTIFACT ».
+let nomsAffiches: Record<string, string> = {}
+const MAJ = (agent: string) => (nomsAffiches[sansResume(agent)] ?? sansResume(agent)).toUpperCase()
+// « intendant › HOCS contrôle » -> « INTENDANT › HOCS contrôle ».
+const lanceurMaj = (desc: string) => desc.replace(/^([^›]+?) › /, (_, a: string) => `${a.toUpperCase()} › `)
+// Le préfixe écrit par la session dans la description (« monteur-gta › … ») peut être faux : le nom vient de la session.
+const sansLanceur = (desc: string) => desc.replace(/^[^›]+? › /, '')
+
+// Plafond de la bande : au-delà, « + n autres » garde la jauge Contexte visible.
+const LIGNES_MAX = 5
+let toutVoir = false
+
+// La ligne de fin ({"duration_api_ms":…,"type":"result",…}) n'a pas "type" en tête :
+// on parse les lignes candidates et on regarde le type de premier niveau, comme le QG.
+export function lireReveil(texte: string) {
+  let fini = false
+  let erreur = false
+  for (const l of texte.split('\n')) {
+    if (!l.includes('"type":"result"')) continue
+    try {
+      const d = JSON.parse(l) as { type?: string; is_error?: boolean }
+      if (d.type === 'result') {
+        fini = true
+        erreur = d.is_error === true
+      }
+    } catch {
+      // ligne en cours d'écriture
+    }
+  }
+  return {
+    fini,
+    erreur,
+    session: /"session_id":"([^"]+)"/.exec(texte)?.[1],
+    sousAgents: (texte.match(/"type":"tool_use","id":"[^"]*","name":"(?:Agent|Task)"/g) ?? []).length,
+  }
+}
+
+// $.fs.read refuse un fichier de plus de 4 194 304 octets (moteur) : un réveil long (qg 13 Mo)
+// faisait échouer toute la boucle, et plus aucun agent n'était reconnu (« AIOS · », « 00 CEO - reveil »).
+const LIMITE_LECTURE = 4_194_304
+// shortcut: au-delà, seulement le début (session) et les 50 dernières lignes (récap) ; le nombre de sous-agents est sous-compté.
+async function lireReveilTexte($: EngineInterface, chemin: string, taille: number) {
+  if (taille <= LIMITE_LECTURE) return $.fs.read(chemin)
+  const r = await $.process.run(
+    ['powershell', '-NoProfile', '-NonInteractive', '-Command',
+      '[Console]::OutputEncoding = [Text.Encoding]::UTF8; $f = $env:FIL_F; ((Get-Content -LiteralPath $f -TotalCount 3 -Encoding UTF8) + (Get-Content -LiteralPath $f -Tail 50 -Encoding UTF8)) -join "`n"'],
+    { env: { FIL_F: chemin }, timeoutMs: 15_000 },
+  )
+  if (r.exitCode !== 0) throw new Error(r.stderr)
+  return r.stdout
+}
+
+async function lireAios($: EngineInterface, now: number): Promise<Taches> {
+  if (!routinesAios) return {}
+  // Relu toutes les 5 s au plus : les journaux font des centaines de Ko.
+  if (now - reveilsA < 5_000) return reveils
+  reveilsA = now
+  const t: Taches = {}
+  try {
+    for (const f of await $.fs.list(`${routinesAios}/runs`)) {
+      const m = FICHIER_REVEIL.exec(f.name)
+      if (f.kind !== 'file' || !m || now - f.mtimeMs > GARDE_FINI) continue
+      const chemin = `${routinesAios}/runs/${f.name}`
+      let c = lus.get(chemin)
+      // Un gros réveil qui écrit encore n'est relu qu'une fois par 30 s (PowerShell).
+      if (!c || (c.mtime !== f.mtimeMs && !(f.size > LIMITE_LECTURE && now - (c.lu ?? 0) < 30_000))) {
+        try {
+          c = { mtime: f.mtimeMs, lu: now, valeur: lireReveil(await lireReveilTexte($, chemin, f.size)) }
+          lus.set(chemin, c)
+        } catch {
+          // illisible : ce réveil seul est sauté (et pas relu avant qu'il change), jamais toute la liste
+          lus.set(chemin, { mtime: f.mtimeMs, lu: now, valeur: lireReveil('') })
+          continue
+        }
+      }
+      const x = c.valeur as ReturnType<typeof lireReveil>
+      const debut = new Date(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!).getTime()
+      const finA = x.fini || now - f.mtimeMs > SILENCE ? f.mtimeMs : undefined
+      // Avant le tri des 15 min : la conversation du réveil reste visible jusqu'à 12 h.
+      if (x.session) agentDeSession[x.session] = m[7]!
+      // Un réveil fini ne reste que 15 min : il y en a des dizaines par jour.
+      if (finA && now - finA > RECENT) continue
+      const sa = x.sousAgents ? `${x.sousAgents} sous-agent${x.sousAgents > 1 ? 's' : ''}` : ''
+      t[`reveil-${f.name.slice(0, -6)}`] = {
+        titre: '',
+        total: 0,
+        faits: 0,
+        outil: finA ? '' : sa || 'caché',
+        debut,
+        maj: finA ?? now,
+        agents: {},
+        nom: MAJ(m[7]!),
+        agent: sansResume(m[7]!),
+        interrompu: !x.fini && !!finA,
+        tour: { debut, finA },
+      }
+      if (x.session) reveilDe[x.session] = `reveil-${f.name.slice(0, -6)}`
+    }
+  } catch {
+    // pas d'AIOS sur ce PC : rien à montrer
+  }
+  try {
+    const lignes = (await $.fs.read(`${routinesAios}/alertes.log`)).replace(/^﻿/, '').split(/\r?\n/)
+    // Les 5 dernières seulement : la bande reste lisible.
+    for (const l of lignes.filter(Boolean).slice(-5)) {
+      const p = l.split(' | ')
+      const [quand, boite] = p
+      // L'agent qui attend l’utilisateur : l'expéditeur (« DE : x » de l'en-tête), sinon la boîte.
+      const qui = /DE : ([\p{L}\d_-]+)/u.exec(l)?.[1] ?? boite
+      const d = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)$/.exec(quand ?? '')
+      if (!d || !boite) continue
+      const debut = new Date(+d[1]!, +d[2]! - 1, +d[3]!, +d[4]!, +d[5]!, +d[6]!).getTime()
+      if (now - debut > GARDE_ALERTE) continue
+      t[`alerte-${debut}-${boite}-${qui}`] = {
+        titre: '',
+        total: 0,
+        faits: 0,
+        outil: '',
+        debut,
+        maj: debut,
+        agents: {},
+        // Seulement « Alerte AGENT » : le texte du message se lit dans le QG.
+        etiquette: `Alerte ${qui ? MAJ(qui) : ''}`.trim(),
+        alerte: true,
+        nom: '',
+        tour: { debut, finA: debut },
+      }
+    }
+  } catch {
+    // pas d'alerte
+  }
+  reveils = t
+  return t
+}
+
 async function lireTout($: EngineInterface, ici: string, now: number): Promise<Taches> {
   const t: Taches = {}
   if (mien) t[ici] = mien
@@ -150,20 +367,52 @@ async function lireTout($: EngineInterface, ici: string, now: number): Promise<T
         fermes = ((await lireSiChange($, f.name, f.mtimeMs)) as Fermes | undefined) ?? {}
         continue
       }
+      // _lus.json, _sons.json… : états partagés, jamais des conversations.
+      if (f.name.startsWith('_')) continue
       const id = f.name.slice(0, -5)
       // Une conversation muette depuis 12 h est oubliée sans même ouvrir son fichier.
       if (id === ici || now - f.mtimeMs > GARDE_FINI) continue
       const x = (await lireSiChange($, f.name, f.mtimeMs)) as Tache | null | undefined
-      if (x) t[id] = x
+      if (!x) continue
+      // Encore « en cours » mais plus rien écrit depuis 20 min : processus tué, chrono figé.
+      // Une question posée pendant ce tour attend l’utilisateur : elle n'est jamais « interrompue ».
+      const tourne = (x.tour && !x.tour.finA) || Object.values(x.agents ?? {}).some(a => !a.finA)
+      const attendUtilisateur = x.attente !== undefined || (x.question !== undefined && x.question >= (x.tour?.debut ?? x.debut))
+      t[id] =
+        tourne && !attendUtilisateur && now - f.mtimeMs > SILENCE
+          ? {
+              ...x,
+              interrompu: true,
+              // La liste d'une session tuée ne court plus : seule la ligne grise reste.
+              total: 0,
+              tour: x.tour && { ...x.tour, finA: x.tour.finA ?? f.mtimeMs },
+              agents: Object.fromEntries(Object.entries(x.agents ?? {}).map(([k, a]) => [k, { ...a, finA: a.finA ?? f.mtimeMs }])),
+            }
+          : x
     }
   } catch {
     return t
   }
   await lireRoutines($, now, t)
+  // Un réveil caché (claude -p) n'affiche rien : ni runs/ ni conversations de l'app.
+  if (interactif) await lireBureau($, now)
+  const aios = interactif ? { ...(await lireAios($, now)) } : {}
+  // Un réveil qui a son fichier Fil s'affiche une fois, avec le détail de sa conversation.
+  for (const [s, cle] of Object.entries(reveilDe)) if (t[s]) delete aios[cle]
+  Object.assign(t, aios)
+  // Un relais ou un /clear change l'id CLI d'une conversation épinglée : on la retrouve par son id local (lireBureau).
+  const agentParLocal: Record<string, string> = {}
+  for (const [cli, ag] of Object.entries(agentEpingle)) if (localDeCli[cli]) agentParLocal[localDeCli[cli]] = ag
   for (const [id, x] of Object.entries(t)) {
     const fa = fermes[`${id}:agents`]
+    const agent = x.alerte
+      ? undefined
+      : agentDeSession[id]
+        ? sansResume(agentDeSession[id])
+        : (agentEpingle[id] ?? agentParLocal[localDeCli[id] ?? ''] ?? x.agent ?? agentDuTexte(x.nom))
     t[id] = {
       ...x,
+      ...(agent ? { nom: MAJ(agent), agent } : {}),
       total: fermes[`${id}:plan`] === x.debut ? 0 : x.total,
       tour: x.tour && fermes[`${id}:tour`] === x.tour.debut ? undefined : x.tour,
       agents: fa ? Object.fromEntries(Object.entries(x.agents ?? {}).filter(([, a]) => a.debut > fa)) : (x.agents ?? {}),
@@ -174,16 +423,18 @@ async function lireTout($: EngineInterface, ici: string, now: number): Promise<T
 
 const agentsEnCours = (t: Tache) => Object.values(t.agents ?? {}).some(a => !a.finA)
 
-// Retire ce qui est fini depuis 12 h et ce qui est abandonné depuis 2 h.
+// Retire ce qui est fini depuis 5 s (alertes et interrompus : 10 s) et ce qui est abandonné depuis 2 h.
 function nettoyer(t: Taches, now: number): Taches {
   const garde: Taches = {}
   for (const [id, x] of Object.entries(t)) {
+    // Une ligne « interrompu » (muette depuis SILENCE) reste encore 10 s, grise.
+    const fini = x.alerte ? GARDE_ALERTE : x.interrompu ? SILENCE + GARDE_ALERTE : RETRAIT_FINI
     const agents: Record<string, Agent> = {}
     for (const [k, a] of Object.entries(x.agents ?? {})) {
-      if (a.finA ? now - a.finA < GARDE_FINI : now - a.debut < OUBLI) agents[k] = a
+      if (a.finA ? now - a.finA < fini : now - a.debut < OUBLI) agents[k] = a
     }
-    const plan = x.total > 0 && (x.finiA ? now - x.finiA < GARDE_FINI : now - x.maj < OUBLI)
-    const tour = x.tour && (x.tour.finA ? now - x.tour.finA < GARDE_FINI : now - x.maj < OUBLI) ? x.tour : undefined
+    const plan = x.total > 0 && (x.finiA ? now - x.finiA < fini : now - x.maj < OUBLI)
+    const tour = x.tour && (x.tour.finA ? now - x.tour.finA < fini : now - x.maj < OUBLI) ? x.tour : undefined
     if (plan || tour || Object.keys(agents).length) garde[id] = { ...x, total: plan ? x.total : 0, agents, tour }
   }
   return garde
@@ -194,17 +445,20 @@ function nettoyer(t: Taches, now: number): Taches {
 // défaut, un son du système. Fin : le bip ; attente : le son d'attente.
 // L'attente est jouée deux fois, un peu plus fort : une seconde lecture superposée
 // au tiers du volume, le lecteur de Windows ne dépassant pas 100 %.
-const SONS_WINDOWS: Record<string, { mp3?: string; nom: string; systeme: string; fois: number; renfort: number }> = {
-  'fx/fin.mp3': { mp3: SONS.FIN, nom: 'fil-fin-1', systeme: 'Windows Notify System Generic', fois: 1, renfort: 0 },
-  'fx/attente.mp3': { mp3: SONS.ATTENTE, nom: 'fil-attente-1', systeme: 'Windows Notify Messaging', fois: 2, renfort: 0.35 },
+const SONS_WINDOWS: Record<string, { mp3?: string; nom: string; systeme: string; fois: number; renfort: number; vol: number }> = {
+  // vol : volume du son (0 à 1) ; le son de fin est baissé de 40 % (0.6) depuis 0.24.1.
+  'fx/fin.mp3': { mp3: SONS.FIN, nom: 'fil-fin-1', systeme: 'Windows Notify System Generic', fois: 1, renfort: 0, vol: 0.6 },
+  'fx/attente.mp3': { mp3: SONS.ATTENTE, nom: 'fil-attente-1', systeme: 'Windows Notify Messaging', fois: 2, renfort: 0.35, vol: 1 },
 }
+// claude -p (réveil caché) : pas de lecture de runs/ ni de l'app ; son joué quand même (fin en arrière-plan).
+let interactif = true
 const LIRE_MP3 =
   "$f = Join-Path $env:TEMP ($env:FIL_SON + '.mp3'); " +
   'if (-not (Test-Path $f)) { [IO.File]::WriteAllBytes($f, [Convert]::FromBase64String([Console]::In.ReadToEnd())) }; ' +
-  'Add-Type -AssemblyName PresentationCore; $renfort = [double]$env:FIL_RENFORT; ' +
+  'Add-Type -AssemblyName PresentationCore; $renfort = [double]$env:FIL_RENFORT; $vol = [double]$env:FIL_VOL; ' +
   'function Lecteur($v) { $p = New-Object System.Windows.Media.MediaPlayer; $p.Open([Uri]$f); $p.Volume = $v; ' +
   '$t = 0; while (-not $p.NaturalDuration.HasTimeSpan -and $t -lt 60) { Start-Sleep -Milliseconds 50; $t++ }; $p }; ' +
-  '$a = Lecteur 1; $b = if ($renfort -gt 0) { Lecteur $renfort } else { $null }; ' +
+  '$a = Lecteur $vol; $b = if ($renfort -gt 0) { Lecteur $renfort } else { $null }; ' +
   '$ms = if ($a.NaturalDuration.HasTimeSpan) { $a.NaturalDuration.TimeSpan.TotalMilliseconds } else { 2000 }; ' +
   'for ($i = 0; $i -lt [int]$env:FIL_FOIS; $i++) { ' +
   '$a.Position = [TimeSpan]::Zero; $a.Play(); if ($b) { $b.Position = [TimeSpan]::Zero; $b.Play() }; ' +
@@ -219,7 +473,7 @@ async function jouer($: EngineInterface, asset: string) {
       const r = son.mp3
         ? await $.process.run(['powershell', '-NoProfile', '-NonInteractive', '-STA', '-Command', LIRE_MP3], {
             stdin: son.mp3,
-            env: { FIL_SON: son.nom, FIL_FOIS: String(son.fois), FIL_RENFORT: String(son.renfort) },
+            env: { FIL_SON: son.nom, FIL_FOIS: String(son.fois), FIL_RENFORT: String(son.renfort), FIL_VOL: String(son.vol) },
             timeoutMs: 15_000,
           })
         : await $.process.run(
@@ -240,15 +494,25 @@ async function jouer($: EngineInterface, asset: string) {
 // Une réponse sans liste ne sonne que si elle a duré : pas de son à chaque message.
 const TOUR_LONG = 30_000
 
+// Un réveil caché (claude -p) attend la fin du son avant de quitter, sinon il serait coupé.
+async function sonner($: EngineInterface, asset: string) {
+  const p = jouer($, asset)
+  if (!interactif) await p
+}
+
 // Lit toutes les conversations ; le son ne sonne que dans celle qui a fini ou attend.
 async function synchroniser($: EngineInterface) {
   const now = await $.clock.now()
   const ici = await $.session.id()
-  const t = nettoyer(await lireTout($, ici, now), now)
-  const x = t[ici]
+  const brut = await lireTout($, ici, now)
+  const t = nettoyer(brut, now)
+  // Son décidé sur la lecture brute : la ligne quitte la bande 5 s après sa fin.
+  const x = brut[ici]
   if (x) {
     const sons = ((await $.store.get('sons')) as Record<string, number> | undefined) ?? {}
-    const tourFini = x.total === 0 && x.tour?.finA && x.tour.finA - x.tour.debut >= TOUR_LONG ? x.tour.finA : 0
+    // Une réponse lancée après la fin de la liste compte comme une réponse sans liste.
+    const sansListe = x.total === 0 || (x.finiA !== undefined && !!x.tour && x.tour.debut > x.finiA)
+    const tourFini = sansListe && x.tour?.finA && x.tour.finA - x.tour.debut >= TOUR_LONG ? x.tour.finA : 0
     // Les sous-agents ne sonnent jamais : seuls la fin de TA tâche et une vraie question sonnent.
     // Tant qu'un sous-agent tourne, la tâche n'est pas finie : la fin attend qu'il ait rendu.
     const occupe = agentsEnCours(x)
@@ -266,7 +530,7 @@ async function synchroniser($: EngineInterface) {
     }
     if (son) {
       await $.store.set('sons', sons)
-      void jouer($, son)
+      await sonner($, son)
     }
   }
   const avant = await read($, taches)
@@ -354,9 +618,13 @@ async function fermer($: EngineInterface, id: string, quoi: 'plan' | 'agents') {
     f[`${id}:plan`] = x.debut
     if (x.tour) f[`${id}:tour`] = x.tour.debut
   }
-  // On garde les 50 dernières fermetures.
-  const garde = Object.fromEntries(Object.entries(f).slice(-50))
+  // Chaque valeur est une date : on garde 24 h (le double de ce qui s'affiche), sans plafond
+  // de nombre (l'ancien plafond de 50 chassait les vieilles fermetures, qui revenaient).
+  const now = await $.clock.now()
+  const garde = Object.fromEntries(Object.entries(f).filter(([, v]) => now - v < 2 * GARDE_FINI))
   await $.fs.write(`${dossier}/_fermes.json`, JSON.stringify(garde))
+  // Deux écritures dans la même milliseconde gardent la même date : on oublie la copie lue.
+  lus.delete('_fermes.json')
   await synchroniser($)
 }
 
@@ -381,10 +649,19 @@ async function vider($: EngineInterface) {
 const AMBRE = '#D29922'
 const STYLE =
   '<style>text{font-family:"Segoe UI Variable Text","Segoe UI",-apple-system,system-ui,sans-serif;font-variant-numeric:tabular-nums}' +
-  '.t{fill:#ECEAE6}.d{fill:#8E8A84}.f{fill:#5E5B57}.p{fill:#fff;fill-opacity:.07}.c{stroke:#8E8A84}' +
-  '@media (prefers-color-scheme: light){.t{fill:#1F1E1C}.d{fill:#6B6862}.f{fill:#A19D97}.p{fill:#000;fill-opacity:.07}.c{stroke:#6B6862}}</style>'
+  '.t{fill:#ECEAE6}.h:hover{fill:#F6F4F0;filter:drop-shadow(0 0 1.5px rgba(255,255,255,.4))}.d{fill:#8E8A84}.f{fill:#5E5B57}.p{fill:#fff;fill-opacity:.07}.c{stroke:#8E8A84}' +
+  '@media (prefers-color-scheme: light){.t{fill:#1F1E1C}.h:hover{fill:#000;filter:drop-shadow(0 0 1.5px rgba(0,0,0,.25))}.d{fill:#6B6862}.f{fill:#A19D97}.p{fill:#000;fill-opacity:.07}.c{stroke:#6B6862}}</style>'
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const tronquer = (s: string | undefined, n: number) => (!s ? '' : s.length > n ? `${s.slice(0, Math.max(1, n - 1))}…` : s)
+// Largeur estimée (px, 12.5 px semi-gras) : les majuscules sont bien plus larges que les minuscules.
+const largTexte = (s: string) => [...s].reduce((w, c) => w + (/[A-ZÀ-ÖÉ0-9]/.test(c) ? 8.3 : c === ' ' ? 3.8 : /[il.,:;'|!]/.test(c) ? 3.6 : 6.9), 0)
+const tronquerPx = (s: string | undefined, px: number) => {
+  if (!s) return ''
+  if (largTexte(s) <= px) return s
+  let t = s
+  while (t.length > 1 && largTexte(t) + 8 > px) t = t.slice(0, -1)
+  return `${t.trimEnd()}…`
+}
 const chrono = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000))
   return s >= 60 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${s}s`
@@ -519,12 +796,33 @@ type LigneSvg = {
   indetermine?: boolean
   // Claude attend ta réponse : ambre, immobile.
   attente?: boolean
+  // Interrompu : gris, immobile.
+  gris?: boolean
 }
+
+// Sous cette largeur (px) de barre, pastille, % et estimation ne tiennent plus : titre, barre, temps.
+const ETROIT_W = 560
+
+// Nombre de caractères du titre tel que dessiné par le dernier svgLigne : la zone cliquable ne couvre que ce texte.
 
 const svgLigne = (l: LigneSvg) => {
   const H = 24
-  const coul = l.attente ? AMBRE : l.fini ? VERT : VIOLET
-  const anime = !l.fini && !l.attente
+  const coul = l.gris ? GRIS : l.attente ? AMBRE : l.fini ? VERT : VIOLET
+  const anime = !l.fini && !l.attente && !l.gris
+  if (l.W < ETROIT_W) {
+    const finB = l.W - TEMPS_W
+    const mwE = Math.max(30, Math.round(finB * 0.4))
+    const xM = finB - mwE
+    const tN = tronquerPx(l.titre, xM - 16 - 24)
+    return (
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${l.W}" height="${H}" viewBox="0 0 ${l.W} ${H}">${STYLE}` +
+      icone(l.icone, coul, l.fini, anime) +
+      `<text x="24" y="16.5" font-size="12.5"><tspan class="t" font-weight="600">${esc(tN)}</tspan></text>` +
+      matrice(xM, 6.5, mwE, l.indetermine ? -1 : l.pct, coul, anime) +
+      (l.temps ? pastilleSvg(l.W, 3, 18, l.temps, l.couleurTemps ?? coul, anime).svg : '') +
+      `</svg>`
+    )
+  }
   const pctTxt = l.indetermine ? '' : `${l.pct} %`
   const xPct = l.W - TEMPS_W - RESTE_W
   const p = pastilleSvg(xPct - 40, 3, 18, l.pastille, coul, anime)
@@ -532,13 +830,12 @@ const svgLigne = (l: LigneSvg) => {
   const finBarre = xPct - 40 - Math.max(pastilleMax, p.w) - 8
   // Une longueur de base généreuse, quitte à couper le titre ; plus longue si le titre est court.
   const base = Math.max(170, Math.min(240, Math.round(l.W * 0.28)))
-  const mw = Math.max(base, Math.min(300, finBarre - 30 - titreMax * 6.4 - 8))
+  const mw = Math.max(base, Math.min(300, finBarre - 24 - titreMax * 7.6 - 16))
   const xMat = finBarre - mw
-  // Le titre s'arrête une quinzaine de pixels avant la barre.
-  const place = Math.max(8, Math.floor((xMat - 46) / 6))
-  // Le titre passe avant le nom du dossier : on coupe le dossier d'abord.
-  const titre = tronquer(l.titre, Math.max(6, place - (l.suffixe ? 4 : 0)))
-  const suffixe = tronquer(l.suffixe, Math.max(0, place - titre.length))
+  // Marge fixe de 16 px entre la fin du titre et la barre, sur toutes les lignes.
+  const place = Math.max(40, xMat - 16 - 24)
+  const titre = tronquerPx(l.titre, place)
+  const suffixe = l.suffixe ? tronquerPx(l.suffixe, place - largTexte(titre) - 4) : ''
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${l.W}" height="${H}" viewBox="0 0 ${l.W} ${H}">${STYLE}` +
     icone(l.icone, coul, l.fini, anime) +
@@ -563,13 +860,13 @@ function lireEscalade(reponse: string): string | undefined {
   return /sonnet/i.test(ligne) ? 'sonnet' : 'chef'
 }
 
-const svgAgent = (W: number, a: Agent, temps: string) => {
+const svgAgent = (W: number, a: Agent, temps: string, gris?: boolean) => {
   const H = 20
   const fini = !!a.finA
-  // Ambre : l'employé a appelé son supérieur.
-  const coul = a.escalade ? AMBRE : fini ? VERT : VIOLET
+  // Ambre : l'employé a appelé son supérieur ; gris : sa conversation a été tuée.
+  const coul = gris ? GRIS : a.escalade ? AMBRE : fini ? VERT : VIOLET
   let s = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${STYLE}`
-  s += `<text class="f" x="30" y="14" font-size="11">${a.n}</text>`
+  s += `<text class="f" x="36" y="14" font-size="11" text-anchor="end">${a.n}</text>`
   s += `<circle cx="44" cy="10" r="3" fill="${coul}">${fini ? '' : '<animate attributeName="fill-opacity" values="1;.35;1" dur="1.4s" repeatCount="indefinite"/>'}</circle>`
   s += pastilleSvg(W, 2, 16, temps, coul, !fini, 10).svg
   let xFin = W - TEMPS_W
@@ -594,12 +891,27 @@ export const register: Register = on => {
   let ticks = 0
 
   on('session.start', async ($, e, next) => {
+    toutVoir = false
     const id = await $.session.id()
     await update($, moi, () => id)
     const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
     dossier = home ? `${home.replace(/[\\/]+$/, '')}/.claude/fil-sessions` : undefined
+    routinesAios = home ? `${home.replace(/[\\/]+$/, '')}/Desktop/AIOS/05-outils/routines` : ''
+    interactif = e.isInteractive
+    const ep = routinesAios ? await lireJson($, `${routinesAios}/sessions-epinglees.json`) : undefined
+    const liste = Object.entries((ep ?? {}) as Record<string, { titre?: unknown; session?: unknown; nom?: unknown }>)
+    nomsAffiches = Object.fromEntries(liste.flatMap(([k, v]) => (typeof v?.nom === 'string' && v.nom ? [[k, v.nom]] : [])))
+    epingles = Object.fromEntries(liste.flatMap(([k, v]) => (typeof v?.titre === 'string' ? [[k, v.titre]] : [])))
+    agentEpingle = Object.fromEntries(liste.flatMap(([k, v]) => (typeof v?.session === 'string' ? [[v.session, k]] : [])))
+    agentDuNumero = Object.fromEntries(Object.entries(epingles).flatMap(([k, v]) => (/^\d\d/.test(v) ? [[v.slice(0, 2), k]] : [])))
+    const appData = await $.env.get('LOCALAPPDATA')
+    bureau = appData ? `${appData.replace(/[\\/]+$/, '')}/Claude-Data` : ''
+    bureauA = 0
     const racine = await $.session.root()
     nom = /scratch-workspaces/i.test(racine) ? '' : (racine.split(/[\\/]/).filter(Boolean).pop() ?? '')
+    titreA = 0
+    transcript = home ? `${home.replace(/[\\/]+$/, '')}/.claude/projects/${racine.replace(/[^A-Za-z0-9]/g, '-')}/${id}.jsonl` : ''
+    await lireTitre($)
     // Après un rechargement du mod, on reprend sa propre barre là où elle était.
     if (dossier && !mien) {
       mien = ((await lireJson($, `${dossier}/${id}.json`)) as Tache | null | undefined) ?? null
@@ -693,10 +1005,10 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   // Une réponse commence (fil principal) : une barre même sans liste de tâches.
-  // Fil n'ouvre jamais le texte de ton message.
+  // Du message, seule la 1re ligne est lue, pour reconnaître l'agent (« Tu es 10 … ») ; rien n'est gardé.
   on('turn.start', async ($, e, next) => {
     const res = await next(e)
-    if (!e.agentId) await modifier($, (x, now) => ({ ...reprendre(x, now), tour: { debut: now }, outil: '' }))
+    if (!e.agentId) await modifier($, (x, now) => ({ ...reprendre(x, now), tour: { debut: now }, outil: '', interrompu: undefined, agent: x.agent ?? agentDuTexte(e.text.split(/\r?\n/)[0]?.trim()) }))
     return res
   })
 
@@ -704,6 +1016,7 @@ export const register: Register = on => {
     const res = await next(e)
     const agentId = e.agentId
     if (!agentId) {
+      await lireTitre($)
       // La réponse s'arrête avant la fin de la liste : Claude attend la tienne.
       // Sauf si un sous-agent tourne encore : Claude attend le sous-agent, pas toi.
       await modifier($, (x, now) => agentsEnCours(x) ? { ...x, outil: '' } : ({
@@ -731,10 +1044,8 @@ export const register: Register = on => {
       return { text: a === 'masquer' ? 'Fil masqué. /fil afficher pour le revoir.' : 'Fil affiché.' }
     }
     if (a === 'son') {
-      const fin = await jouer($, 'fx/fin.mp3')
-      const attente = fin ? '' : await jouer($, 'fx/attente.mp3')
-      const cause = fin || attente
-      return { text: cause ? `Son impossible ici : ${cause}` : 'Deux sons joués : la fin, puis l’attente. Rien entendu ? Vérifie le volume de Windows.' }
+      const cause = await jouer($, 'fx/fin.mp3')
+      return { text: cause ? `Son impossible ici : ${cause}` : 'Son de fin joué.' }
     }
     if (a === 'vider') {
       const n = await vider($)
@@ -745,6 +1056,9 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    // Moteur 2.1.325 : l'app de bureau démarre en « non interactif » comme un claude -p ;
+    // une bande dessinée prouve qu'une personne regarde : sons et lectures reviennent.
+    interactif = true
     const autres = await next(e)
     if ((await $.store.get('masque')) === true) return autres
     // La plus récente en haut, toutes conversations confondues.
@@ -757,9 +1071,9 @@ export const register: Register = on => {
     const Svg = 'Svg' in t ? t.Svg : null
     const ici = await read($, moi)
     const now = await $.clock.now()
-    const w = e.props.bodyColumns
-    // La barre va presque jusqu'à la croix : le temps reste collé à elle.
-    const W = Math.max(300, Math.min(1130, Math.round(w * 7.4) - 22))
+    const px = Math.round(e.props.bodyColumns * 7.4)
+    // Jamais plus large que la bande, croix comprise : sinon l'image déborde sur la conversation.
+    const W = Math.min(1130, px - 76)
 
     titreMax = Math.max(
       0,
@@ -782,7 +1096,8 @@ export const register: Register = on => {
     )
     const lignes: any[] = []
     // Le temps est dans la barre ; à droite, seulement la croix (style léger).
-    const ligne = (cle: string, svg: string, alt: string, hauteur: number, fermer?: () => unknown) =>
+    // Noms non cliquables (l’utilisateur, 16/11) : le bouton natif du bureau y dessinait un cadre.
+    const ligne = (cle: string, svg: string, alt: string, hauteur: number, fermer?: () => unknown) => {
       lignes.push(
         <Box key={cle} flexDirection="row" alignItems="center" columnGap={1}>
           {Svg ? <Svg source={svg} alt={alt} width={W} height={hauteur} /> : <Text>{alt}</Text>}
@@ -791,10 +1106,12 @@ export const register: Register = on => {
           {fermer ? <Button key={`x-${cle}`} label="✕" plain dimColor onPress={fermer} /> : null}
         </Box>,
       )
+    }
 
     for (const [id, x] of liste) {
       // Une barre d'une autre conversation porte le nom de son dossier de projet.
-      const suffixe = id === ici ? '' : x.nom ? ` · ${x.nom}` : ' · autre conversation'
+      // « AIOS » (le dossier) ne dit rien : l'agent, sinon le titre de la conversation, sinon rien.
+      const suffixe = id === ici ? '' : x.agent ? ` · ${MAJ(x.agent)}` : x.nom && x.nom !== 'AIOS' ? ` · ${x.nom}` : ''
 
       // Une ligne principale par conversation : la liste de tâches, sauf si une
       // réponse plus récente a commencé après qu'elle est finie.
@@ -827,29 +1144,35 @@ export const register: Register = on => {
         )
       } else if (x.tour) {
         const fini = x.tour.finA !== undefined
-        const titre = fini ? 'Réponse terminée' : 'Réponse en cours'
+        // Le nom de l'agent, sinon le titre de la conversation ; jamais le texte d'un message.
+        const qui = x.agent ? MAJ(x.agent) : id === ici || x.nom === 'AIOS' ? '' : x.nom || 'autre conversation'
+        const titre = x.etiquette ?? (tronquer(qui, NOM_MAX) || (fini ? 'Réponse terminée' : 'Réponse en cours'))
+        const suff = x.etiquette ? suffixe : ''
         const temps = fini ? depuis(now - (x.tour.finA ?? now)) : chrono(now - x.tour.debut)
         ligne(
           `r-${id}`,
           svgLigne({
             W,
             titre,
-            suffixe,
+            suffixe: suff,
             pct: fini ? 100 : 0,
-            pastille: fini ? `✓ ${chrono((x.tour.finA ?? now) - x.tour.debut)}` : x.outil || 'réfléchit',
-            fini,
+            pastille: x.alerte ? '! à voir' : x.interrompu ? 'interrompu' : fini ? `✓ ${chrono((x.tour.finA ?? now) - x.tour.debut)}` : x.outil || 'réfléchit',
+            fini: fini && !x.alerte,
             icone: 'point',
             temps,
-            couleurTemps: fini ? couleurFin(now - (x.tour.finA ?? now)) : VIOLET,
+            couleurTemps: x.alerte ? AMBRE : x.interrompu ? GRIS : fini ? couleurFin(now - (x.tour.finA ?? now)) : VIOLET,
             indetermine: !fini,
+            attente: x.alerte,
+            gris: x.interrompu,
           }),
-          `${titre}${suffixe} · ${temps}`,
+          `${titre}${suff}${x.interrompu ? ' · interrompu' : ''} · ${temps}`,
           24,
           () => fermer($, id, 'plan'),
         )
       }
 
-      const agents = Object.values(x.agents ?? {}).sort((a, b) => a.n - b.n)
+      // Le dernier lancé en haut : les anciens descendent vers « + n autres ».
+      const agents = Object.values(x.agents ?? {}).sort((a, b) => b.debut - a.debut)
       if (agents.length) {
         const finis = agents.filter(a => a.finA).length
         const actifs = agents.length - finis
@@ -859,31 +1182,73 @@ export const register: Register = on => {
           `a-${id}`,
           svgLigne({
             W,
-            titre: `Agents · ${agents.length} lancé${agents.length > 1 ? 's' : ''}`,
-            suffixe,
+            // « DEV-DIFFUSION · 1 agent lancé » : qui les a lancés.
+            titre: `${x.agent ? MAJ(x.agent) : 'Agents'} · ${agents.length} ${x.agent ? `agent${agents.length > 1 ? 's' : ''} ` : ''}lancé${agents.length > 1 ? 's' : ''}`,
+            suffixe: x.agent ? '' : suffixe,
             pct,
-            pastille: actifs ? `${actifs} en cours` : escalades ? `${escalades} ↑ escaladé${escalades > 1 ? 's' : ''}` : 'terminés',
+            pastille: x.interrompu ? 'interrompus' : actifs ? `${actifs} en cours` : escalades ? `${escalades} ↑ escaladé${escalades > 1 ? 's' : ''}` : 'terminés',
             fini: actifs === 0,
             icone: 'robot',
             temps: '',
+            gris: x.interrompu,
           }),
           `Agents${suffixe} : ${actifs} en cours`,
           24,
           () => fermer($, id, 'agents'),
         )
-        for (const a of agents) {
+        // Sous-agents d'un réveil : préfixés du nom de l'agent lanceur (« ceo › tâche ») ; jamais du dossier.
+        const lanceur = x.agent ? MAJ(x.agent) : ''
+        for (const a0 of agents) {
+          const desc = lanceurMaj(a0.desc)
+          const a = { ...a0, desc: lanceur ? `${lanceur} › ${sansLanceur(desc)}` : desc }
           const temps = chrono((a.finA ?? now) - a.debut)
-          ligne(`ag-${id}-${a.n}`, svgAgent(W, a, temps), `Agent ${a.n} : ${a.desc} · ${temps}`, 20)
+          ligne(`ag-${id}-${a.n}`, svgAgent(W, a, temps, x.interrompu), `Agent ${a.n} : ${a.desc} · ${temps}`, 20)
         }
       }
+    }
+
+    // Plafond : au-delà de LIGNES_MAX, « + n autres » (clic = tout voir) pour garder la jauge Contexte visible.
+    const cache = lignes.length > LIGNES_MAX && !toutVoir ? lignes.length - LIGNES_MAX : 0
+    const visibles = cache ? lignes.slice(0, LIGNES_MAX) : lignes
+    if (cache || (toutVoir && lignes.length > LIGNES_MAX)) {
+      visibles.push(
+        <Box key={`c${clics}-plus`}>
+        <Button
+          key="fil-plus"
+          label={cache ? `+ ${cache} autre${cache > 1 ? 's' : ''}` : '▴ réduire'}
+          plain
+          dimColor
+          onPress={() => {
+            toutVoir = !toutVoir
+            clics++
+            $.ui.invalidate('ui.render')
+          }}
+        />
+        </Box>,
+      )
     }
 
     // Fil passe au-dessus de tout le reste de la bande.
     return (
       <Box flexDirection="column">
-        {lignes}
+        {visibles}
         {autres ?? null}
       </Box>
     )
+  })
+
+  // Aucun anneau de focus (contour bleu) sur les boutons de Fil (réduire, + n autres, ✕, titre) :
+  // le clic presse toujours (ui.press est indépendant), mais l'anneau ne se pose pas sur eux.
+  on('ui.focus', { component: 'AbovePrompt' } as never, ($: any, e: any, next: any) => {
+    const deFil = e.plugin === 'fil' || String(e.plugin).startsWith('fil@')
+    return deFil && e.element ? { deny: 'Fil : pas de contour de focus' } : next(e)
+  })
+
+  // Moteur 2.1.325+ (chats neufs de l'app) : chaque mod dessine sa propre ligne de la bande,
+  // empilées dans l'ordre de chargement ; Fil remet la sienne en tête, au-dessus de la jauge.
+  on('ui.render', { component: 'AbovePromptList' } as never, ($: any, e: any, next: any) => {
+    const deFil = (r: any) => r?.plugin === 'fil' || String(r?.plugin).startsWith('fil@')
+    const rows: any[] = e.props.rows
+    return next({ ...e, props: { ...e.props, rows: [...rows.filter(deFil), ...rows.filter(r => !deFil(r))] } })
   })
 }

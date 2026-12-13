@@ -27,6 +27,14 @@ export type Tache = {
   attente?: number
   // Claude t'a posé une question à cette heure : le son d'attente sonne, liste ou pas.
   question?: number
+  // Titre imposé de la ligne de réponse (réveil du watcher, alerte AIOS).
+  etiquette?: string
+  // Alerte AIOS : ligne ambre, immobile.
+  alerte?: boolean
+  // Arrêtée sans fin (processus tué) : ligne grise, chrono figé.
+  interrompu?: boolean
+  // Agent de l'AIOS de cette conversation (réveil ou session épinglée), pour son nom.
+  agent?: string
   agents: Record<string, Agent>
 }
 

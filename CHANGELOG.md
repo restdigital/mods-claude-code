@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.0 : 2026-12-13
+- Jauge+ `0.13.8` et Fil `0.24.1` : versions actuelles, chemins personnels retirés. Fil contient des options liées à l’organisation d’origine ; elles restent inactives sans elle.
+
 ## 1.0.6 : 2026-11-21
 - Jauge+ `0.13.5` : le relais retrouve la passation dans le `STATE.md` cité par Claude, sinon dans le dernier `STATE.md` qu'il a écrit, sinon à la racine ; il reste sous la racine de la session et refuse les chemins qui en sortent (`..`). Un relais lancé à la main à la racine d'un dossier qui contient plusieurs projets suit donc la passation écrite dans le sous-projet.
 - Jauge+ `0.13.x` : repère du relais sur la jauge (60 % par défaut), pourcentage de contexte calculé depuis les jetons et la fenêtre et relu toutes les 5 s (avant : 15 s).

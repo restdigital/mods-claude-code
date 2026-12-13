@@ -2,7 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, Plugin } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { defautsMecaniques, lireControle, texteReprise } from './passation'
+import { defautsMecaniques, finitParQuestion, lireControle, texteReprise, texteRelais } from './passation'
 
 // Un projet en mémoire : chaque fichier garde son texte et l'heure de sa dernière écriture.
 const PROJET = 'C:/Users/moi/Desktop/Projets/01-business'
@@ -81,6 +81,7 @@ function monde(on: On, racineDepart: string, controles: string[] = [`${COMPRIS}<
     return { value: { isAnswered: true, text: texte, usage: USAGE } } as never
   })
   on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('session.measure', () => ({ changed: [] }) as never)
 
   // Claude écrit un fichier pendant son tour.
   const ecrire = (nom: string, texte: string) => fichiers.set(`${racine}/${nom}`, { texte, mtime: horloge.now() })
@@ -500,15 +501,15 @@ test('0.13.2 : le repère du relais est clair, cerné, fin (2 px), court (10 px)
   expect(Number(rep![1]) + Number(rep![2])).toBeLessThanOrEqual(Number(haut))
 })
 
-// 0.12 : session ouverte à la racine d'un workspace, passation écrite dans le STATE.md d'un sous-projet.
+// 0.12 : session ouverte à la racine AIOS, passation écrite dans le STATE.md d'un sous-projet.
 test('session à la racine, STATE.md du sous-projet cité dans la réponse : relais sans clic, dans le sous-projet', async ($, on) => {
   const w = monde(on, PROJET)
-  const sous = `${PROJET}/01-projets/09-montage/chaines/niche-test`
+  const sous = `${PROJET}/01-projets/diffusion/chaines/niche-test`
   w.fichiers.set(`${sous}/DECISIONS.md`, { texte: '2026-11-15 — Maya1 — voix', mtime: 0 })
   await demarrer($)
   await w.horloge.advance(31 * 60_000)
   w.fichiers.set(`${sous}/STATE.md`, { texte: STATE_AIOS, mtime: w.horloge.now() })
-  await $.turn.complete(finDeTour('Passation dans 01-projets/09-montage/chaines/niche-test/STATE.md.\n\nRelais prêt'))
+  await $.turn.complete(finDeTour('Passation dans 01-projets/diffusion/chaines/niche-test/STATE.md.\n\nRelais prêt'))
   await w.horloge.advance(1500)
   expect(w.commandes).toContain('clear')
   expect(w.archives('STATE-avant.md').every(k => k.startsWith(`${sous}/.passations/`))).toBe(true)
@@ -534,8 +535,9 @@ test('chemin cité avec « .. » qui sort de la racine : ignoré', async ($, on)
   expect(w.commandes).not.toContain('clear')
 })
 
-test('0.13.4 : la reprise fait lire les messages gardés dans l’archive du relais', () => {
+test('0.13.4 : la reprise fait recopier les messages de utilisateur dans archive du relais', () => {
   const t = texteReprise('C:/P', 'C:/P/.passations/2026-11-20_19h40m00')
+  expect(t).toContain('--marqueur "2026-11-20_19h40m00"')
   expect(t).toContain('C:/P/.passations/2026-11-20_19h40m00/messages-utilisateur.md')
   expect(texteReprise('C:/P')).not.toContain('messages-utilisateur')
 })
@@ -558,4 +560,96 @@ test('0.13.5 : relais manuel à la racine, STATE.md du sous-projet écrit par Cl
 
 test('0.13.5 : la demande de relais et la reprise portent les nouvelles consignes', () => {
   expect(texteReprise('C:/P')).toContain('captures et images')
+})
+
+test('0.13.6 : la reprise refuse le STATE d une autre session (collision de racine)', () => {
+  expect(texteReprise('C:/P')).toContain('collision de STATE')
+})
+
+// 0.13.7 : deux sessions ouvertes à la même racine relaient à quelques minutes d'écart.
+// L'autre session réécrit le STATE.md racine pendant ce relais : on suit quand même le STATE cité.
+for (const [moi, autre] of [['05-outils/qg', 'Monteur FinnsTales'], ['01-projets/niche-test', '12 · CTO › QG']] as const) {
+  test(`0.13.7 : collision de racine, la session de ${moi} reprend SON STATE (l'autre a réécrit la racine)`, async ($, on) => {
+    const w = monde(on, PROJET)
+    const sous = `${PROJET}/${moi}`
+    w.fichiers.set(`${sous}/DECISIONS.md`, { texte: '2026-11-15 — x — y', mtime: 0 })
+    await demarrer($)
+    await w.horloge.advance(60_000)
+    await $.command.run(RELAIS)
+    await w.horloge.advance(2000)
+    w.ecrire('STATE.md', `Session : ${autre}\n` + STATE_COMPLET) // relais de l'autre session, 2 s après
+    await w.horloge.advance(1000)
+    w.fichiers.set(`${sous}/STATE.md`, { texte: STATE_COMPLET, mtime: w.horloge.now() })
+    await $.turn.complete(finDeTour(`Passation écrite.\n${sous}/STATE.md\nRelais prêt`))
+    await w.horloge.advance(1500)
+    expect(w.commandes).toContain('clear')
+    expect(w.envoyes.at(-1)).toContain(`Lis ${sous}/STATE.md`)
+    expect(w.envoyes.at(-1)).not.toContain(`Lis ${PROJET}/STATE.md`)
+    expect(w.lus[0]).not.toContain(`Session : ${autre}`)
+  })
+}
+
+test('0.13.7 : la passation renvoie au stateFile de la session', async ($, on) => {
+  const w = monde(on, PROJET)
+  await demarrer($)
+  await $.command.run(RELAIS)
+  await w.horloge.advance(0)
+  expect(w.envoyes[0]).toContain('stateFile')
+})
+
+test('0.13.8 : finitParQuestion reconnaît une question en fin de réponse', () => {
+  expect(finitParQuestion('Fait.\nOn prend laquelle ?')).toBe(true)
+  expect(finitParQuestion('**Tu valides « A » ?**\n\n')).toBe(true)
+  expect(finitParQuestion('Tu veux quoi ? Voilà ce que je fais.')).toBe(false)
+  expect(finitParQuestion('Terminé.')).toBe(false)
+})
+
+test('0.13.8 : la passation recopie la question en attente, la reprise la repose', () => {
+  expect(texteRelais(PROJET, '60', 'x')).toContain('Question posée, sans réponse')
+  const reprise = texteReprise(PROJET, `${PROJET}/.passations/a`)
+  expect(reprise).toContain('Question posée, sans réponse')
+  expect(reprise).toContain('PREMIÈRE ligne')
+})
+
+test('0.13.8 : seuil atteint juste après une réponse qui pose une question : pas de relais, puis relais après la réponse', async ($, on) => {
+  const w = monde(on, PROJET)
+  await demarrer($)
+  await $.turn.start({ text: '', turnId: 'u1' } as never)
+  await $.turn.complete(finDeTour('Voici 5 propositions.\nLaquelle on prend ?'))
+  await $.session.measure({ context: { tokens: 120_000, window: 200_000, percent: 60 }, rateLimits: [], startedAt: 0 } as never)
+  await w.horloge.advance(3000)
+  expect(w.envoyes).toHaveLength(0)
+  expect(w.toasts.some(t => t.includes('Relais reporté'))).toBe(true)
+  // Après la réponse de l'utilisateur, une réponse sans question laisse partir le relais.
+  await $.turn.start({ text: '', turnId: 'u2' } as never)
+  await $.turn.complete(finDeTour('Fait, la 2.'))
+  await w.horloge.advance(3000)
+  expect(w.envoyes).toHaveLength(1)
+  expect(w.envoyes[0]).toContain('Relais Jauge+')
+})
+
+test('0.13.8 : seuil atteint sans question en attente : relais immédiat', async ($, on) => {
+  const w = monde(on, PROJET)
+  await demarrer($)
+  await $.turn.start({ text: '', turnId: 'u1' } as never)
+  await $.turn.complete(finDeTour('Étape faite.'))
+  await $.session.measure({ context: { tokens: 120_000, window: 200_000, percent: 60 }, rateLimits: [], startedAt: 0 } as never)
+  await w.horloge.advance(3000)
+  expect(w.envoyes).toHaveLength(1)
+})
+
+test('0.13.8 : question qui revient à chaque réponse : le relais part quand même à seuil + 5 % (65 %)', async ($, on) => {
+  const w = monde(on, PROJET)
+  await demarrer($)
+  await $.turn.start({ text: '', turnId: 'u1' } as never)
+  await $.turn.complete(finDeTour('On continue ?'))
+  await $.session.measure({ context: { tokens: 120_000, window: 200_000, percent: 60 }, rateLimits: [], startedAt: 0 } as never)
+  await w.horloge.advance(3000)
+  expect(w.envoyes).toHaveLength(0)
+  await $.session.measure({ context: { tokens: 128_000, window: 200_000, percent: 64 }, rateLimits: [], startedAt: 0 } as never)
+  await w.horloge.advance(3000)
+  expect(w.envoyes).toHaveLength(0)
+  await $.session.measure({ context: { tokens: 132_000, window: 200_000, percent: 66 }, rateLimits: [], startedAt: 0 } as never)
+  await w.horloge.advance(3000)
+  expect(w.envoyes).toHaveLength(1)
 })

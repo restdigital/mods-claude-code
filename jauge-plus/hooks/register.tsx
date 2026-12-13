@@ -18,6 +18,7 @@ import {
   texteMiseAJour,
   texteRappel,
   texteRelais,
+  finitParQuestion,
   texteReprise,
   TOURS_MAX,
 } from './passation'
@@ -178,6 +179,11 @@ async function lireTexte($: EngineInterface, chemin: string) {
 // Verrou posé avant le premier await : un double clic, ou un clic au moment du
 // déclenchement automatique, ne lance jamais deux relais.
 let verrou = false
+// 0.13.8 : jamais de relais automatique pendant une réponse, ni juste après une réponse qui pose
+// une question à l'utilisateur (sa réponse tapée pendant le relais serait perdue, incident QG du 21/11).
+let enTour = false
+let question = false
+let enAttente = false
 // Réponses de la conversation commencées depuis le chargement (sans lire leur texte).
 let toursDemarres = 0
 // Heure du dernier chat vidé par le relais : pas de relais spontané juste après (pas de boucle).
@@ -188,7 +194,7 @@ const RELAIS_SPONTANE = /(^|\n)[\s*_>#-]*Relais prêt(?![\p{L}])/u
 const FRAICHEUR = 30 * 60_000
 const APRES_RELAIS = 5 * 60_000
 
-// Session ouverte à la racine d'un dossier qui contient plusieurs projets (workspace de projets) : la passation
+// Session ouverte à la racine d'un dossier qui contient plusieurs projets (AIOS) : la passation
 // vit dans le STATE.md du projet, pas dans celui de la racine. On prend, dans l'ordre : le STATE.md
 // cité dans la réponse, puis le dernier STATE.md écrit par cette conversation, sinon la racine.
 // Toujours sous la racine de la session et existant.
@@ -251,6 +257,8 @@ async function lancerRelais($: EngineInterface): Promise<string> {
   verrou = true
   try {
     if ((await read($, phase)) !== 'repos') return 'Un relais est déjà en cours.'
+    enAttente = false
+    if (question) $.ui.toast('Question en attente : Claude attend ta réponse. Le relais la recopie dans STATE.md.', { timeoutMs: 8000 })
     const session = await $.session.root()
     // Une session sans dossier vit dans un dossier temporaire supprimé avec elle : la passation y serait perdue.
     if (/scratch-workspaces/i.test(session)) {
@@ -349,23 +357,22 @@ async function finirRelais($: EngineInterface, reponse: string, toursAuDepart: n
   }
   // 0.13.5 : session ouverte à la racine, passation écrite dans le STATE.md d'un sous-projet
   // (cas du QG : le relais lancé à la main visait la racine et s'annulait « non réécrit »).
-  // Si STATE.md de la racine du relais n'a pas bougé, on suit le STATE.md cité ou écrit par la conversation.
   const stateFrais = async (dossier: string) => {
     const f = `${dossier}/STATE.md`
     return (await $.fs.exists(f)) && (await $.fs.stat(f)).mtimeMs >= relais!.debut - 2000
-  }
-  if (!(await stateFrais(relais.racine))) {
-    const autre = await projetDuRelais($, await $.session.root(), reponse)
-    if (autre !== relais.racine && (await stateFrais(autre))) {
-      relais = { ...relais, racine: autre, decisionsAvant: await lireTexte($, `${autre}/DECISIONS.md`) }
-      await update($, relaisAtom, () => relais)
-    }
   }
   // Ce relais appartient à un autre dossier : on n'y touche pas.
   // (0.12 : la passation peut être dans un sous-projet de la racine de la session.)
   const sessionRacine = norme(await $.session.root()).toLowerCase()
   const relaisRacine = norme(relais.racine).toLowerCase()
   if (relaisRacine !== sessionRacine && !relaisRacine.startsWith(`${sessionRacine}/`)) return annuler($, 'le dossier de la session a changé')
+  // 0.13.7 : le STATE.md cité (ou écrit par cette conversation) passe avant la fraîcheur de la racine,
+  // qu'une autre session ouverte au même endroit peut avoir réécrit (collision QG / Monteur du 21/11).
+  const autre = await projetDuRelais($, await $.session.root(), reponse)
+  if (autre !== relais.racine && (await stateFrais(autre))) {
+    relais = { ...relais, racine: autre, decisionsAvant: await lireTexte($, `${autre}/DECISIONS.md`) }
+    await update($, relaisAtom, () => relais)
+  }
   // Relais lancé en pleine tâche : les réponses de la tâche finissent d'abord. Seule une
   // réponse qui finit par « Relais prêt » est jugée (trois autres au plus).
   if (!reponse.includes(FIN_RELAIS)) {
@@ -494,11 +501,22 @@ export const register: Register = on => {
     const m = await mesurer($, e)
     const r = await lireReglages($)
     if (m.ctxPct !== null) {
-      if (m.ctxPct < r.seuil - 10) relaisFait = false
+      if (m.ctxPct < r.seuil - 10) {
+        relaisFait = false
+        enAttente = false
+      }
       else if (m.ctxPct >= r.seuil && !relaisFait) {
         relaisFait = true
-        if (r.auto) void lancerRelais($).catch(() => undefined)
+        if (r.auto && (enTour || question)) {
+          enAttente = true
+          if (question) $.ui.toast('Relais reporté : ta réponse à la question de Claude est attendue.', { timeoutMs: 8000 })
+        } else if (r.auto) void lancerRelais($).catch(() => undefined)
         else $.ui.toast(`Contexte à ${Math.round(m.ctxPct)} % : clique sur « Relais » quand tu veux passer à un chat neuf.`, { timeoutMs: 8000 })
+      }
+      // Plafond du report : à seuil + 5 % (65 % avec le seuil à 60), le relais part même si Claude pose une question (elle est recopiée dans STATE.md).
+      if (enAttente && r.auto && m.ctxPct >= r.seuil + 5 && (await read($, phase)) === 'repos') {
+        enAttente = false
+        void lancerRelais($).catch(() => undefined)
       }
     }
     return next(e)
@@ -518,6 +536,8 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     const res = await next(e)
     if (!e.agentId) {
+      enTour = true
+      question = false
       toursDemarres++
       await update($, dernierEchange, () => Date.now())
     }
@@ -543,6 +563,14 @@ export const register: Register = on => {
     if (e.agentId) return res
     await update($, dernierEchange, () => Date.now())
     const etat = await read($, phase)
+    enTour = false
+    question = etat === 'repos' && e.reason === 'answer' && !e.isAborted && finitParQuestion(e.answer)
+    if (enAttente && !question && etat === 'repos' && (await lireReglages($)).auto) {
+      enAttente = false
+      $.clock.after(1000, () => {
+        if (!enTour) void lancerRelais($).catch(() => undefined)
+      })
+    }
     if (etat === 'repos' && e.reason === 'answer' && !e.isAborted && RELAIS_SPONTANE.test(e.answer)) {
       const reponse = e.answer
       const tours = toursDemarres

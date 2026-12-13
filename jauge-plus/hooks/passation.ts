@@ -16,7 +16,7 @@ export const REPERES = [
   'Prochaine action',
   'Ne pas refaire',
   '## Objectif',
-  // « ## Demandes de l'utilisateur » (consigne du mod) ou « ## Demandes ouvertes » (CLAUDE.md d'un projet qui utilise cette section).
+  // « ## Demandes de l'utilisateur » (consigne du mod) ou « ## Demandes ouvertes » (CLAUDE.md de l'AIOS).
   '## Demandes',
   '## Décidé',
   '## Pièges déjà rencontrés',
@@ -56,7 +56,8 @@ export const texteRelais = (racine: string, pct: string | null, archive: string)
   `2. Ajoute à la fin de DECISIONS.md (crée-le s'il n'existe pas) les décisions de cette conversation, une par ligne : AAAA-MM-JJ — décision — pourquoi.\n` +
   `3. Relis STATE.md comme si tu étais le nouveau Claude : pourrais-tu faire la prochaine action sans poser une seule question ? Une demande, un choix ou un piège de cette conversation manque-t-il ? Complète. Aucune clé ni mot de passe dans ces fichiers.\n` +
   `4. Ne modifie aucun autre fichier et ne lance rien d'autre.\n` +
-  `5. Si le STATE.md réécrit n'est pas ${racine}/STATE.md (projet dans un sous-dossier), cite son chemin complet sur une ligne de ta réponse, juste avant la dernière.\n` +
+  `5. Si ta session a un champ stateFile dans ~/Desktop/AIOS/05-outils/routines/sessions-epinglees.json (sessions ouvertes à la racine de l'AIOS), c'est CE fichier que tu réécris, jamais le STATE.md d'une autre session. Cite TOUJOURS le chemin complet du STATE.md réécrit sur une ligne de ta réponse, juste avant la dernière (même si c'est ${racine}/STATE.md), et mets en première ligne de ce STATE.md « Session : <le nom de ta session> » : plusieurs sessions peuvent partager la racine et le relais ne doit jamais lire le STATE d'une autre.\n` +
+  `6. Si ta dernière réponse avant ce relais posait une question à l'utilisateur, recopie-la mot pour mot en tête de la section « Reprise exacte » de STATE.md, sous le titre « Question posée, sans réponse » : sa réponse, tapée pendant le relais, n'est pas conservée.\n` +
   `Termine ta réponse par exactement : ${FIN_RELAIS}`
 
 // Contrôle à froid : un modèle neuf lit seulement les fichiers, comme le prochain Claude.
@@ -117,17 +118,19 @@ export const LIGNE_CHAT_VIDE =
 
 // Reprise sans attendre l'utilisateur (0.10, demande du 2026-11-04 : « il continue où il en
 // était, il n'attend pas ma confirmation »).
-// 0.13.4 : les messages tapés pendant la passation n'arrivent pas comme messages « user » dans le journal.
-// Si un fichier messages-utilisateur.md existe dans l'archive de passation, la reprise le lit en premier.
+// 0.13.4 (demande de l’utilisateur, 2026-11-20 : plus aucun message perdu au relais) : les messages tapés pendant la
+// passation n'arrivent pas comme messages « user » dans le journal ; l'outil les recopie mot pour mot.
+const OUTIL_MESSAGES = '~/Desktop/AIOS/05-outils/routines/messages-utilisateur.py'
 export const texteReprise = (racine: string, archive = '') =>
   `Reprise après relais : la conversation précédente a été effacée volontairement, tout ce qu'il faut savoir est dans les fichiers. ` +
   `L'utilisateur a demandé que la reprise soit automatique : continue la tâche tout de suite, sans attendre son accord, sans lui demander s'il faut continuer et sans proposer de choix. ` +
   `Pour cette reprise, la règle « Démarrage en un mot … attends mon OK » de CLAUDE.md ne s'applique pas.\n` +
   (archive
-    ? `0. Messages de l'utilisateur : si ${archive}/messages-utilisateur.md existe, lis-le d'abord : ce sont les mots exacts de l'utilisateur, y compris ceux écrits pendant le relais. Traite tout ce qui n'est pas déjà dans STATE.md.
-`
+    ? `0. Messages de l'utilisateur : lance python "${OUTIL_MESSAGES}" --marqueur "${archive.split('/').pop()}" "${archive}/messages-utilisateur.md" (ignore si le script n'existe pas), ` +
+      `puis lis ${archive}/messages-utilisateur.md : ce sont les mots exacts de l'utilisateur, y compris ceux écrits pendant le relais. Traite tout ce qui n'est pas déjà dans STATE.md.\n`
     : '') +
-  `1. Lis ${racine}/STATE.md en entier, puis la fin de ${racine}/DECISIONS.md.\n` +
+  `1. Lis ${racine}/STATE.md en entier, puis la fin de ${racine}/DECISIONS.md. Si sa ligne « Session : » ou son sujet n'est pas celui de ta propre session (collision de STATE entre sessions qui partagent la racine, règle R20), arrête-toi : dis-le en première ligne, ne touche à rien, et cherche le STATE.md de ta session (champ stateFile de ~/Desktop/AIOS/05-outils/routines/sessions-epinglees.json).\n` +
+  `1 bis. Si STATE.md contient « Question posée, sans réponse », repose-la à l'utilisateur mot pour mot en PREMIÈRE ligne de ta réponse (sa réponse tapée pendant le relais est perdue) ; cherche aussi sa réponse parmi les messages de l'utilisateur recopiés à l'étape 0, et attends-la seulement si elle bloque la prochaine action.\n` +
   `2. Avant de modifier quoi que ce soit, vérifie l'état réel : les fichiers de « Fichiers touchés » existent et sont dans l'état décrit (relis les passages concernés) ; ` +
   `relance la vérification indiquée si elle n'a aucun effet de bord. Si l'état réel contredit STATE.md, dis-le en une ligne et fie-toi à l'état réel.\n` +
   `3. Si STATE.md contient un plan, recrée ta liste de tâches à l'identique (étapes faites cochées, étape en cours en cours).\n` +
@@ -155,3 +158,10 @@ export function defautsMecaniques(texte: string): string | undefined {
 
 // La fin de DECISIONS.md suffit au contrôle : les décisions récentes.
 export const finDecisions = (texte: string) => texte.split('\n').slice(-40).join('\n')
+
+// 0.13.8 : la réponse attend-elle un avis de l'utilisateur ? Dernière ligne utile finie par « ? »
+// (guillemets, parenthèses, gras et espaces de fin ignorés). Le relais ne part pas dans ce cas.
+export function finitParQuestion(reponse: string): boolean {
+  const ligne = reponse.split('\n').map(l => l.trim()).filter(Boolean).pop() ?? ''
+  return /\?[\s"'»”)\]*_`]*$/.test(ligne)
+}
