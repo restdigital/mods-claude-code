@@ -1,64 +1,67 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Mods Claude Code : quatre mods personnels pour l'application de bureau Claude Code" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+    <img src="assets/logo-dark.svg" width="240" alt="Mods Claude Code">
+  </picture>
 </p>
 
 <p align="center">
-  <img alt="Licence MIT" src="https://img.shields.io/badge/licence-MIT-2F5BFF?style=flat-square">
-  <img alt="Plugins Claude Code" src="https://img.shields.io/badge/Claude%20Code-4%20mods-060A14?style=flat-square">
+  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-ffffff?style=flat-square&labelColor=151515">
+  <img alt="Claude Code 4 mods" src="https://img.shields.io/badge/Claude%20Code-4%20mods-ffffff?style=flat-square&labelColor=151515">
 </p>
 
 # Mods Claude Code — Jauge+, Cap, Fil, Plume
 
-> Quatre petits mods personnels pour l'application de bureau Claude Code, faits pour rester sûrs, discrets et économes.
-> *Four small personal mods for the Claude Code desktop app: context gauge and session handoff, clickable next steps, task progress bars, and a prompt-polishing button.*
+> Four small personal mods for the Claude Code desktop app: context gauge and session handoff, clickable next steps, task progress bars, and a prompt-polishing button.
 
-Un mod change l'interface ou le comportement de Claude Code. Chacun de ces quatre mods est un plugin indépendant : tu installes seulement ceux que tu veux.
+A mod changes the interface or behavior of Claude Code. Each of these four mods is an independent plugin: install only the ones you want.
 
 ## ✦ Inspiration
 
-Ces mods sont inspirés du travail de Tony Lotis.
+These mods are inspired by the work of Tony Lotis.
 
-## ✦ Les mods
+## ✦ The mods
 
-| Mod | Ce qu'il fait |
+| Mod | What it does |
 |---|---|
-| **Jauge+** `0.13.8` | Jauge de contexte au-dessus de la zone de saisie, budget d'usage de la semaine, et **relais** : quand le contexte se remplit, Claude écrit une passation dans `STATE.md` et `DECISIONS.md`, la fait relire à froid, puis vide le chat et reprend tout seul, sans attendre ton accord. Le relais part aussi quand Claude écrit « Relais prêt » en fin de passation. Rien n'est effacé si la relecture échoue. La jauge se met à jour toutes les 5 s, même pendant une longue réponse, et porte un repère à ton seuil de relais. Le relais fonctionne aussi à la racine d'un dossier qui contient plusieurs projets : il suit le `STATE.md` écrit dans le sous-projet. |
-| **Cap** `0.9.0` | Désactivé par défaut (`/cap question on` pour l'allumer). Allumé : quand une réponse termine le travail sans suite prévue, propose 3 suites cliquables. Rien n'est envoyé sans ton clic. Reste silencieux si une étape est annoncée, si un sous-agent tourne, si une liste de tâches est ouverte ou si Claude pose une question. |
-| **Fil** `0.24.1` | Une barre de progression par conversation (liste de tâches, réponse en cours, sous-agents), partagées entre toutes tes conversations. Elle avance en continu, avec le temps dans une bulle colorée et un temps restant estimé dès le départ. Quand Claude s'arrête pour attendre ta réponse, la barre passe en pause (ambre, « à toi », chrono figé), et toute question de Claude sonne, même une fois la liste finie. Un bip à la fin, un double signal en pause (sons CC0 de Freesound, joués aussi sous Windows). Il peut aussi suivre tes routines planifiées (Planificateur de tâches Windows) : liste-les dans `~/.claude/fil-routines.json` (`[{ "nom": "Ma routine", "dossier": "<dossier des journaux>" }]`), Fil lit leurs journaux sans rien modifier. `/fil vider` efface les barres terminées, `/fil son` teste le son. |
-| **Plume** `0.5.0` | Un bouton qui réécrit ta dictée (fautes, ordre des idées, structure) avec Sonnet, sans rien inventer. Code, liens et chemins sont protégés ; si la réponse est coupée, ton texte reste intact. |
+| **Jauge+** `0.13.8` | Context gauge above the input box, weekly usage budget, and **handoff**: when context fills up, Claude writes a handoff in `STATE.md` and `DECISIONS.md`, has it cold-reviewed, then clears the chat and resumes on its own without waiting for your confirmation. Handoff also triggers when Claude writes "Relais prêt" at the end of a handoff. Nothing is cleared if the review fails. The gauge updates every 5 s, even during a long reply, and marks your handoff threshold. Works at the root of a multi-project folder too by tracking the `STATE.md` written in the sub-project. |
+| **Cap** `0.9.0` | Off by default (`/cap question on` to enable). When enabled: if a reply ends work with no planned next step, proposes 3 clickable next steps. Nothing is sent without your click. Stays silent if a next step is already announced, a subagent is running, a task list is open, or Claude asks a question. |
+| **Fil** `0.24.1` | One progress bar per conversation (task list, active reply, subagents), shared across all your conversations. Advances continuously with elapsed time in a colored pill and an estimated remaining time. When Claude pauses waiting for your reply, the bar pauses (amber, frozen timer), and any question rings even after the task list finishes. Plays a beep on finish and a double chime on pause (CC0 Freesound audio, works on Windows too). Can also track scheduled Windows Task Scheduler routines listed in `~/.claude/fil-routines.json` (`[{ "nom": "My routine", "dossier": "<logs folder>" }]`). `/fil vider` clears finished bars, `/fil son` tests the sound. |
+| **Plume** `0.5.0` | A button that rewrites your voice dictation (typos, flow, structure) using Sonnet without inventing anything. Code, links and paths are protected; if the reply is cut off, your original text stays intact. |
 
-## ✦ Aperçu
+## ✦ Preview
 
-Les mods en action dans l'application de bureau Claude Code : une barre de progression par conversation (Fil), la jauge de contexte avec son seuil de relais (Jauge+), et les boutons « Passer le relais » et « Améliorer le prompt » (Jauge+ et Plume).
-
-<p align="center">
-  <img src="assets/apercu-en-cours.png" alt="Aperçu : tâches et sous-agents en cours, jauge de contexte, boutons de relais et d'amélioration du prompt" width="100%">
-</p>
-
-Une fois le travail terminé, les barres passent au vert. Un sous-agent qui rend la main à son supérieur est marqué « escaladé » en ambre.
+The mods in action inside the Claude Code desktop app: one progress bar per conversation (Fil), the context gauge with its handoff threshold (Jauge+), and the handoff / prompt-polish buttons (Jauge+ and Plume).
 
 <p align="center">
-  <img src="assets/apercu-termine.png" alt="Aperçu : tâches terminées en vert, un sous-agent escaladé en ambre" width="100%">
+  <img src="assets/apercu-en-cours.png" alt="Preview: active tasks and subagents, context gauge, handoff and prompt-polish buttons" width="100%">
 </p>
 
-## ✦ Prérequis
+Once work finishes, the bars turn green. A subagent that hands back to its parent is marked as escalated in amber.
 
-- **L'application de bureau Claude Code**, installée et connectée à ton compte. Ces mods modifient son interface : ils ne fonctionnent pas dans un terminal seul.
-- **Windows** : c'est là que les mods sont développés et utilisés. Les sons de Fil passent par PowerShell et les sons de `C:\Windows\Media` ; sur Mac ou Linux, leur fonctionnement est **inconnu** (non testé).
-- **Un dossier de projet avec un `STATE.md`** à sa racine, seulement si tu veux utiliser le relais de Jauge+ (voir plus bas). Les trois autres mods n'en ont pas besoin.
+<p align="center">
+  <img src="assets/apercu-termine.png" alt="Preview: completed tasks in green, escalated subagent in amber" width="100%">
+</p>
 
-Rien d'autre à installer : pas de Node, pas de clé, pas de compte en plus.
+## ✦ Requirements
 
-## ✦ Installation pas à pas
+- **Claude Code desktop app**, installed and signed in. These mods target its desktop UI and do not run in standalone CLI mode.
+- **Windows**: developed and tested on Windows. Fil audio uses PowerShell and `C:\Windows\Media` sounds; behavior on macOS or Linux is **unknown** (untested).
+- **A project folder with a `STATE.md`** at its root, only if you use Jauge+ handoff. The other three mods do not need it.
 
-1. Ouvre l'application de bureau Claude Code, dans n'importe quel dossier.
-2. Ajoute le dépôt comme source de mods :
+Nothing else to install: no Node setup, no API key, no extra account.
+
+## ✦ Step-by-step install
+
+1. Open the Claude Code desktop app in any folder.
+2. Add this repository as a plugin marketplace:
 
 ```
 /plugin marketplace add restdigital/mods-claude-code
 ```
 
-3. Installe les mods que tu veux. Ils sont indépendants : tu peux n'en prendre qu'un.
+3. Install the mods you want. They are independent:
 
 ```
 /plugin install jauge-plus@mods-perso
@@ -67,65 +70,52 @@ Rien d'autre à installer : pas de Node, pas de clé, pas de compte en plus.
 /plugin install plume@mods-perso
 ```
 
-4. Ouvre une **nouvelle conversation**. Les mods ne s'affichent pas dans une conversation déjà ouverte.
-5. Vérifie : la jauge de contexte apparaît au-dessus de la zone de saisie (Jauge+), avec les boutons « Passer le relais » et « Améliorer le prompt ».
+4. Open a **new conversation** (mods do not load into an already-open conversation).
+5. Check: the context gauge appears above the input box (Jauge+), along with the handoff and prompt-polish buttons.
 
-Pour désactiver un mod : `claude plugin disable <mod>@mods-perso`.
+To disable a mod: `claude plugin disable <mod>@mods-perso`.
 
-**Sur un autre PC :** refais exactement ces cinq étapes. Les mods ne contiennent ni réglage ni donnée personnelle ; tes préférences (`/jauge seuil`, etc.) sont à refaire sur chaque machine.
+**On another PC:** repeat these five steps. The mods store no personal data or settings; preferences (`/jauge seuil`, etc.) are set per machine.
 
-## ✦ Utiliser les mods
+## ✦ Using the mods
 
-| Mod | Comment l'utiliser |
+| Mod | Commands & usage |
 |---|---|
-| **Jauge+** | `/jauge relais` lance le relais maintenant (ou clique sur « Passer le relais »). `/jauge seuil 55` change le seuil (60 % par défaut). `/jauge auto off` remplace le relais automatique par un simple rappel, `/jauge auto on` le réactive. `/jauge masquer` et `/jauge afficher` cachent ou montrent la jauge sans arrêter la mesure. `/jauge aide` rappelle tout. |
-| **Cap** | `/cap question on` allume la question de fin « Et maintenant, on fait quoi ? » et ses trois suites cliquables ; `/cap question off` l'éteint (par défaut). |
-| **Fil** | Rien à faire : une barre par conversation. Il peut aussi suivre tes routines planifiées (Planificateur de tâches Windows) : liste-les dans `~/.claude/fil-routines.json` (`[{ "nom": "Ma routine", "dossier": "<dossier des journaux>" }]`), Fil lit leurs journaux sans rien modifier. `/fil vider` efface les barres terminées, `/fil son` teste le son. |
-| **Plume** | Écris ou dicte ton message, puis clique sur « Améliorer le prompt ». Le texte est réécrit dans le champ de saisie, tu relis avant d'envoyer. |
+| **Jauge+** | `/jauge relais` triggers handoff now (or click the handoff button). `/jauge seuil 55` sets threshold (default 60%). `/jauge auto off` switches auto-handoff to a reminder, `/jauge auto on` re-enables it. `/jauge masquer` / `/jauge afficher` hide or show the gauge without stopping tracking. `/jauge aide` lists commands. |
+| **Cap** | `/cap question on` enables the 3 clickable next-step chips; `/cap question off` disables them (default). |
+| **Fil** | Automatic: one bar per conversation. Tracks scheduled routines listed in `~/.claude/fil-routines.json`. `/fil vider` clears finished bars, `/fil son` tests audio. |
+| **Plume** | Write or dictate your prompt, then click the polish button. The rewritten text replaces the input box so you can review before sending. |
 
-## ✦ Préparer un projet pour le relais de Jauge+
+## ✦ Setting up a project for Jauge+ handoff
 
-Le relais vide la conversation quand le contexte se remplit, puis reprend tout seul avec un Claude neuf. Pour ça, Claude écrit tout ce qu'il faut savoir dans deux fichiers à la racine de ton dossier de travail :
+Handoff clears the conversation when context fills up, then resumes with a fresh Claude. To preserve everything, Claude writes two files at your project root:
 
-- **`STATE.md`** : l'état exact du projet. Tu n'as pas à l'écrire : Claude le réécrit au moment du relais. Il doit simplement exister (même vide) pour que le relais se lance.
-- **`DECISIONS.md`** : une ligne par décision, `AAAA-MM-JJ — décision — pourquoi`. Claude y ajoute les nouvelles décisions, sans jamais effacer les anciennes. Il est créé s'il n'existe pas.
+- **`STATE.md`**: exact project state. You only need to create an empty file; Claude rewrites it at handoff.
+- **`DECISIONS.md`**: one line per decision, `YYYY-MM-DD — decision — why`. Created automatically if missing.
 
-À la racine du projet, crée donc un fichier vide :
+Create an empty `STATE.md` at your project root:
 
 ```
 echo. > STATE.md
 ```
 
-Au relais, Claude remplit `STATE.md` avec les sections suivantes, puis un autre Claude le relit à froid : « Reprise exacte » (tâche en cours, plan, dernière action, fichiers touchés, prochaine action, ne pas refaire), « Objectif », « Où on en est », « Fait », « Demandes de l'utilisateur », « Décidé », « Pièges déjà rencontrés », « Fichiers, liens et chiffres clés », « Attend une validation » et « Questions ouvertes ». Si une section manque ou reste vide, Claude complète avant de vider la conversation (deux compléments au plus).
+Sample files are in [`exemples/STATE.exemple.md`](exemples/STATE.exemple.md) and [`exemples/DECISIONS.exemple.md`](exemples/DECISIONS.exemple.md). Real `STATE.md` and `DECISIONS.md` files are gitignored so they stay local. Never store keys or passwords in them.
 
-Un exemple fictif complet est dans [`exemples/STATE.exemple.md`](exemples/STATE.exemple.md), avec [`exemples/DECISIONS.exemple.md`](exemples/DECISIONS.exemple.md). Les vrais `STATE.md` et `DECISIONS.md` sont ignorés par Git (voir `.gitignore`) : ils restent chez toi. Aucune clé ni mot de passe ne doit y figurer.
+## ✦ Troubleshooting
 
-## ✦ Si ça ne marche pas
+- **Nothing shows up**: open a new conversation after installing and make sure you are in the desktop app.
+- **Handoff does not trigger**: `STATE.md` is missing at the root of the workspace folder.
+- **No sound with Fil**: run `/fil son` to test; non-Windows behavior is untested.
+- **One mod gets in the way**: disable it with `claude plugin disable <mod>@mods-perso`; the others keep working.
 
-- **Rien ne s'affiche** : ouvre une nouvelle conversation après l'installation ; vérifie que tu es dans l'application de bureau.
-- **Le relais ne se lance pas** : il manque `STATE.md` à la racine du dossier de travail. Ouvre la session à la racine du projet, là où se trouve ce fichier, et non dans un dossier parent ou un sous-dossier.
-- **Pas de son avec Fil** : `/fil son` pour tester ; hors Windows, le résultat est inconnu (voir Prérequis).
-- **Un mod gêne** : désactive-le avec `claude plugin disable <mod>@mods-perso`, les autres continuent de fonctionner.
+## ✦ Data & privacy
 
-## ✦ Ce que ces mods font de tes données
+- No extra network calls, no keys, no `.env` reading.
+- **Jauge+** reads/writes `STATE.md` and `DECISIONS.md` in your workspace and keeps backups in `.passations/`.
+- **Cap** asks Haiku whether the last reply ended without a next step and reads the next-action line of `STATE.md` if present.
+- **Fil** writes one small session file per conversation in `~/.claude/fil-sessions` to share progress bars.
+- **Plume** sends the input box text to Sonnet only when you click the button.
 
-- Aucun appel réseau, aucune clé, aucun fichier `.env` lu.
-- **Jauge+** lit et écrit `STATE.md` et `DECISIONS.md` à la racine du dossier de travail, et garde ses sauvegardes dans `.passations/`. Il demande un modèle de relire la passation.
-- **Cap** demande à Haiku si la dernière réponse se termine sans suite. Il lit aussi la ligne « Prochaine action » de `STATE.md` s'il existe, et ajoute à ton message une consigne : enchaîner le plan déjà validé, et s'arrêter avant toute action irréversible.
-- **Fil** écrit un petit fichier par conversation dans `~/.claude/fil-sessions` pour partager les barres.
-- **Plume** envoie le texte du champ de saisie à Sonnet, uniquement quand tu appuies sur le bouton.
+## ✦ Known limits
 
-## ✦ Limites connues
-
-- Pensés pour l'application de bureau Claude Code ; non testés ailleurs.
-- Jauge+ exige un `STATE.md` à la racine du dossier de travail pour lancer un relais.
-- Plume : un texte tapé pendant la réécriture peut être écrasé.
-- Projet personnel, sans garantie : à utiliser à tes risques.
-
-## ✦ Tests
-
-Chaque mod embarque ses tests dans `hooks/` (`*.test.ts` ou `*.test.tsx`) : `claude plugin test <dossier-du-mod>`.
-
-## ✦ Licence
-
-MIT. Voir [LICENSE](LICENSE).
+- Built for the Claude Code desktop app; untested elsewhere.

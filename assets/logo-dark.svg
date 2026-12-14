@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="110" viewBox="0 0 360 110" role="img" aria-label="mods-claude-code">
+  <g fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="140" y="24" width="76" height="62" rx="12"/>
+      <polyline points="158,46 171,55 158,64"/>
+      <line x1="178" y1="64" x2="196" y2="64"/>
+      <circle cx="216" cy="24" r="12" fill="#ffffff" stroke="#0d1117" stroke-width="3"/>
+      <line x1="216" y1="18" x2="216" y2="30" stroke="#0d1117" stroke-width="2.6"/>
+      <line x1="210" y1="24" x2="222" y2="24" stroke="#0d1117" stroke-width="2.6"/>
+    </g>
+</svg>
